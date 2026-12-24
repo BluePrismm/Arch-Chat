@@ -6,6 +6,8 @@ ArchChat is a local-first desktop messaging prototype for Linux. The interface a
 
 - Python 3.10 or newer
 - PySide6 Essentials 6.8 or newer
+- Debian--May not work yet
+- Arch linux
 
 ## Install on Debian or Arch Linux
 
