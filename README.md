@@ -14,7 +14,6 @@ ArchChat is a local-first desktop messaging prototype for Linux. The interface a
 git clone https://github.com/BluePrismm/Arch-Chat.git
 cd Arch-Chat
 python3 -m archchat.install
-```
 
 From the project directory, create the application-menu launcher:
 
