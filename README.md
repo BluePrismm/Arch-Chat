@@ -28,8 +28,6 @@ python3 -m archchat.install
 
 The installer creates a private virtual environment and adds **Arch Chat** to your desktop's Applications menu with the transparent cyan Arch Chat mark. It installs per-user and does not require `sudo`. App data remains in the platform data directory, normally `~/.local/share/ArchChat/` on Linux.
 
-To launch from a terminal instead, run `python3 -m archchat` from the source directory after installing the project dependencies.
-
 ## Registered accounts, friends, and presence
 
 Arch Chat can use a shared account server for registration, login, friend requests, direct messages, and online/offline presence:
@@ -77,6 +75,26 @@ To uninstall the app:
 
 ```sh
 flatpak uninstall io.github.blueprismm.archchat
+```
+
+## Start from a terminal
+
+From the project directory, install the package in editable mode and start Arch Chat:
+
+```sh
+cd ~/Documents/ArchChat
+python3 -m pip install --user -e .
+python3 -m archchat
+```
+
+On systems that protect the system Python, use a virtual environment instead:
+
+```sh
+cd ~/Documents/ArchChat
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python -m archchat
 ```
 
 ## Run tests
