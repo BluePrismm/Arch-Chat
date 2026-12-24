@@ -18,7 +18,7 @@ def main() -> int:
     app.setApplicationName("ArchChat")
     app.setApplicationDisplayName("Arch Chat")
     flatpak_id = os.environ.get("FLATPAK_ID")
-    app.setDesktopFileName(f"{flatpak_id}.desktop" if flatpak_id else "arch-chat.desktop")
+    app.setDesktopFileName(flatpak_id if flatpak_id else "arch-chat")
     app.setOrganizationName("ArchChat")
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "arch-chat.svg")))
 

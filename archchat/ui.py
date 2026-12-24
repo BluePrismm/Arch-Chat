@@ -776,6 +776,9 @@ class MainWindow(QMainWindow):
         self.store = store
         self.profile_store = profile_store
         self.update_repository = update_repository
+        self.active_filter = "all"
+        self.selected_id = None
+
         self.update_checker: ReleaseChecker | None = None
         self.update_installer: ReleaseInstaller | None = None
         self.update_progress: QProgressDialog | None = None
