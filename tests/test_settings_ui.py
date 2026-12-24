@@ -46,7 +46,7 @@ class SettingsUiTests(unittest.TestCase):
         self.assertEqual(dialog.background_status.text(), "Default")
 
     def test_message_box_text_colors_follow_theme(self):
-        for theme, expected in (("dark", "#f2f3f5"), ("light", "#202a35")):
+        for theme, expected in (("dark", "#ffffff"), ("light", "#000000")):
             with self.subTest(theme=theme):
                 box = QMessageBox()
                 box.setText("Update status")

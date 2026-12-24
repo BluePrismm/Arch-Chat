@@ -40,29 +40,31 @@ from archchat import __version__
 
 
 APP_STYLE_DARK = """
-QMainWindow, QWidget#chatPanel { background: #0e1117; color: #e8eef5; }
+* { color: #ffffff; }
+QMainWindow, QWidget#chatPanel { background: #0e1117; color: #ffffff; }
 QWidget#rail { background: #090c11; }
 QWidget#inbox { background: #141920; }
 QWidget#chatHeader { background: #11161d; }
-QLabel#chatName { color: #f1f5f9; }
-QLabel#chatHandle { color: #64dfe9; }
-QLineEdit { background: #0f141b; color: #e8eef5; border: 1px solid #303c49; }
-QPushButton#primaryButton { background: #153a40; color: #9af8ff; }
-QPushButton#secondaryButton { background: #1d252e; color: #c2ccd5; }
-QDialog, QMessageBox { background: #151b23; color: #e8eef5; }
+QLabel#chatName { color: #ffffff; }
+QLabel#chatHandle { color: #ffffff; }
+QLineEdit { background: #0f141b; color: #ffffff; border: 1px solid #303c49; }
+QPushButton#primaryButton { background: #153a40; color: #ffffff; }
+QPushButton#secondaryButton { background: #1d252e; color: #ffffff; }
+QDialog, QMessageBox { background: #151b23; color: #ffffff; }
 """
 
 APP_STYLE_LIGHT = """
-QMainWindow, QWidget#chatPanel { background: #f3f6fb; color: #202a35; }
+* { color: #000000; }
+QMainWindow, QWidget#chatPanel { background: #f3f6fb; color: #000000; }
 QWidget#rail { background: #e8eef5; }
 QWidget#inbox { background: #eaf0f6; }
 QWidget#chatHeader { background: #ffffff; }
-QLabel#chatName { color: #202a35; }
-QLabel#chatHandle { color: #177d88; }
-QLineEdit { background: #fbfcfe; color: #202a35; border: 1px solid #c7d1dc; }
-QPushButton#primaryButton { background: #1793d1; color: #ffffff; }
-QPushButton#secondaryButton { background: #eeeeee; color: #222222; }
-QDialog, QMessageBox { background: #dddddd; color: #222222; }
+QLabel#chatName { color: #000000; }
+QLabel#chatHandle { color: #000000; }
+QLineEdit { background: #fbfcfe; color: #000000; border: 1px solid #c7d1dc; }
+QPushButton#primaryButton { background: #1793d1; color: #000000; }
+QPushButton#secondaryButton { background: #eeeeee; color: #000000; }
+QDialog, QMessageBox { background: #dddddd; color: #000000; }
 """
 
 
@@ -117,7 +119,7 @@ def _app_mark_path(theme: str) -> Path:
 
 def _style_message_box(box: QMessageBox, theme: str) -> None:
     dark = theme != "light"
-    foreground = QColor("#f2f3f5" if dark else "#202a35")
+    foreground = QColor("#ffffff" if dark else "#000000")
     background = "#232428" if dark else "#f3f6fb"
     button_background = "#383a40" if dark else "#e8eef5"
     button_border = "#4a4c53" if dark else "#c6d1dc"
@@ -1353,11 +1355,22 @@ class MainWindow(QMainWindow):
 
     def apply_theme(self, theme: str) -> None:
         self.current_theme = theme
-        self.setStyleSheet(APP_STYLE_LIGHT if theme == "light" else APP_STYLE_DARK)
-        self.logo_widget.load(str(_app_mark_path(theme)))
+        text_color = QColor("#000000" if theme == "light" else "#ffffff")
         app = QApplication.instance()
         if app:
+            palette = app.palette()
+            for role in (
+                QPalette.ColorRole.WindowText,
+                QPalette.ColorRole.Text,
+                QPalette.ColorRole.ButtonText,
+                QPalette.ColorRole.BrightText,
+                QPalette.ColorRole.PlaceholderText,
+            ):
+                palette.setColor(role, text_color)
+            app.setPalette(palette)
             app.setWindowIcon(QIcon(str(_app_mark_path(theme))))
+        self.setStyleSheet(APP_STYLE_LIGHT if theme == "light" else APP_STYLE_DARK)
+        self.logo_widget.load(str(_app_mark_path(theme)))
         self.wallpaper_viewport.set_wallpaper(self.profile_store.background_path, theme)
 
     def apply_wallpaper(self) -> None:
