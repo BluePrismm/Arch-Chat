@@ -24,14 +24,11 @@ def main() -> int:
 
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
     update_config_error = None
-    if flatpak_id:
+    try:
+        update_repository = load_repository(data_dir / "update-source.json")
+    except UpdateError as error:
         update_repository = None
-    else:
-        try:
-            update_repository = load_repository(data_dir / "update-source.json")
-        except UpdateError as error:
-            update_repository = None
-            update_config_error = str(error)
+        update_config_error = str(error)
 
     profile_store = ProfileStore(data_dir / "profile.json")
     if profile_store.username is None:
