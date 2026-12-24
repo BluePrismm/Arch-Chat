@@ -1,14 +1,19 @@
 import argparse
 import hashlib
 import json
+import os
+import re
 import secrets
+import smtplib
+import ssl
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from email.message import EmailMessage
 
 from archchat.profile import normalize_username
 
@@ -18,11 +23,28 @@ def utc_now():
 
 
 class ArchChatServer:
-    def __init__(self, database: str | Path, host: str = "127.0.0.1", port: int = 8765):
+    def __init__(
+        self,
+        database: str | Path,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        smtp_host: str = "",
+        smtp_port: int = 587,
+        smtp_username: str = "",
+        smtp_password: str = "",
+        smtp_from: str = "",
+        mail_sender=None,
+    ):
         self.database = Path(database)
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self.host = host
         self.port = port
+        self.smtp_host = smtp_host
+        self.smtp_port = smtp_port
+        self.smtp_username = smtp_username
+        self.smtp_password = smtp_password
+        self.smtp_from = smtp_from
+        self.mail_sender = mail_sender
         self._lock = threading.RLock()
         self._tokens = {}
         self._create_schema()
@@ -58,7 +80,23 @@ class ArchChatServer:
                     text TEXT NOT NULL,
                     sent_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pending_verifications (
+                    username_key TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    email_key TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                );
             """)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(users)").fetchall()}
+            for name, definition in (
+                ("email", "TEXT NOT NULL DEFAULT ''"),
+                ("email_key", "TEXT NOT NULL DEFAULT ''"),
+                ("verified_at", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
 
     @staticmethod
     def _hash_password(password: str, salt: str) -> str:
@@ -66,18 +104,98 @@ class ArchChatServer:
             raise ValueError("Password must be at least 8 characters.")
         return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
 
-    def register(self, username: str, password: str):
+    @staticmethod
+    def normalize_email(email: str) -> str:
+        clean = email.strip().lower()
+        pattern = r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+        if len(clean) > 254 or not re.fullmatch(pattern, clean):
+            raise ValueError("Enter a valid email address.")
+        return clean
+
+    def _send_email(self, recipient: str, code: str):
+        if self.mail_sender:
+            self.mail_sender(recipient, code)
+            return
+        if not self.smtp_host or not self.smtp_from:
+            raise ValueError("Email verification is not configured on this server.")
+        message = EmailMessage()
+        message["Subject"] = "Your Arch Chat verification code"
+        message["From"] = self.smtp_from
+        message["To"] = recipient
+        message.set_content(f"Your Arch Chat verification code is: {code}\n\nIt expires in 15 minutes.")
+        context = ssl.create_default_context()
+        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=15) as smtp:
+            smtp.ehlo()
+            smtp.starttls(context=context)
+            smtp.ehlo()
+            if self.smtp_username:
+                smtp.login(self.smtp_username, self.smtp_password)
+            smtp.send_message(message)
+
+    def request_verification(self, username: str, email: str):
         clean = normalize_username(username)
         key = clean.casefold()
-        salt = secrets.token_hex(16)
-        password_hash = self._hash_password(password, salt)
+        clean_email = self.normalize_email(email)
+        email_key = clean_email
         with self._lock, self._connect() as connection:
             if connection.execute("SELECT 1 FROM users WHERE username_key = ?", (key,)).fetchone():
                 raise ValueError("That username is already registered.")
+            if connection.execute("SELECT 1 FROM users WHERE email_key = ?", (email_key,)).fetchone():
+                raise ValueError("That email is already registered.")
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        code_hash = hashlib.sha256(code.encode()).hexdigest()
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(timespec="seconds")
+        with self._lock, self._connect() as connection:
             connection.execute(
-                "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)",
-                (clean, key, password_hash, salt, utc_now(), utc_now()),
+                "INSERT OR REPLACE INTO pending_verifications VALUES (?, ?, ?, ?, ?, 0)",
+                (key, clean_email, email_key, code_hash, expires),
             )
+        try:
+            self._send_email(clean_email, code)
+        except (OSError, smtplib.SMTPException) as error:
+            raise ValueError("Could not send the verification email. Try again later.") from error
+        return {"verification_sent": True}
+
+    def register(self, username: str, password: str, email: str = "", code: str = ""):
+        clean = normalize_username(username)
+        key = clean.casefold()
+        clean_email = self.normalize_email(email)
+        email_key = clean_email
+        clean_code = re.sub(r"[^0-9]", "", code)
+        if len(clean_code) != 6:
+            raise ValueError("Enter the 6-digit verification code from your email.")
+        with self._lock, self._connect() as connection:
+            pending = connection.execute(
+                "SELECT * FROM pending_verifications WHERE username_key = ?",
+                (key,),
+            ).fetchone()
+            if not pending:
+                raise ValueError("Request a verification code first.")
+            if pending["email_key"] != email_key:
+                raise ValueError("The email address does not match the verification request.")
+            if datetime.now(timezone.utc).isoformat(timespec="seconds") > pending["expires_at"]:
+                raise ValueError("The verification code has expired. Request a new one.")
+            if pending["attempts"] >= 5:
+                raise ValueError("Too many verification attempts. Request a new code.")
+            code_hash = hashlib.sha256(clean_code.encode()).hexdigest()
+            if not hashlib.compare_digest(code_hash, pending["code_hash"]):
+                connection.execute(
+                    "UPDATE pending_verifications SET attempts = attempts + 1 WHERE username_key = ?",
+                    (key,),
+                )
+                raise ValueError("Invalid verification code.")
+            if connection.execute("SELECT 1 FROM users WHERE username_key = ?", (key,)).fetchone():
+                raise ValueError("That username is already registered.")
+            if connection.execute("SELECT 1 FROM users WHERE email_key = ?", (email_key,)).fetchone():
+                raise ValueError("That email is already registered.")
+            salt = secrets.token_hex(16)
+            password_hash = self._hash_password(password, salt)
+            now = utc_now()
+            connection.execute(
+                "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (clean, key, password_hash, salt, now, now, clean_email, email_key, now),
+            )
+            connection.execute("DELETE FROM pending_verifications WHERE username_key = ?", (key,))
         return self._create_session(key)
 
     def login(self, username: str, password: str):
@@ -214,7 +332,7 @@ class ArchChatServer:
                 JOIN users u ON u.username_key = m.sender_key
                 WHERE m.id > ? AND (m.sender_key = ? OR m.recipient_key = ?)
                 ORDER BY m.id
-            """, (after_id, username_key, username_key)).fetchall()
+            """, (after_id, username_key, username_key, username_key)).fetchall()
             accepted = connection.execute("""
                 SELECT u.username, u.username_key, u.last_seen
                 FROM friendships f JOIN users u ON u.username_key = CASE
@@ -242,6 +360,23 @@ class ArchChatServer:
         if not username_key:
             raise PermissionError("Sign in required.")
         return username_key
+
+    def send_test_email(self, recipient: str):
+        if not self.smtp_host or not self.smtp_username or not self.smtp_password:
+            raise ValueError("SMTP configuration is not set.")
+        msg = EmailMessage()
+        msg.set_content("This is a test email from Arch Chat server.")
+        msg["Subject"] = "Test Email"
+        msg["From"] = self.smtp_from
+        msg["To"] = recipient
+        context = ssl.create_default_context()
+        with smtplib.SMTP(self.smtp_host, self.smtp_port) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(self.smtp_username, self.smtp_password)
+            server.send_message(msg)
+        return {"email_sent": True}
 
 
 class ArchChatHandler(BaseHTTPRequestHandler):
@@ -282,8 +417,15 @@ class ArchChatHandler(BaseHTTPRequestHandler):
         try:
             path = urlparse(self.path).path
             data = self._read_json()
-            if path == "/register":
-                result = self.server.chat.register(data.get("username", ""), data.get("password", ""))
+            if path == "/verification/send":
+                result = self.server.chat.request_verification(data.get("username", ""), data.get("email", ""))
+            elif path == "/register":
+                result = self.server.chat.register(
+                    data.get("username", ""),
+                    data.get("password", ""),
+                    data.get("email", ""),
+                    data.get("code", ""),
+                )
             elif path == "/login":
                 result = self.server.chat.login(data.get("username", ""), data.get("password", ""))
             elif path == "/logout":
@@ -296,6 +438,8 @@ class ArchChatHandler(BaseHTTPRequestHandler):
                 result = self.server.chat.friend_decision(self._actor(), data.get("username", ""), bool(data.get("accept")))
             elif path == "/messages":
                 result = self.server.chat.send_message(self._actor(), data.get("recipient", ""), data.get("text", ""))
+            elif path == "/test-email":
+                result = self.server.chat.send_test_email(data.get("recipient", ""))
             else:
                 self._json(404, {"error": "Unknown endpoint."})
                 return
@@ -338,8 +482,13 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--database", default="archchat-server.sqlite3")
+    parser.add_argument("--smtp-host", default="")
+    parser.add_argument("--smtp-port", type=int, default=587)
+    parser.add_argument("--smtp-username", default="")
+    parser.add_argument("--smtp-password", default="")
+    parser.add_argument("--smtp-from", default="")
     args = parser.parse_args()
-    chat = ArchChatServer(args.database, args.host, args.port)
+    chat = ArchChatServer(args.database, args.host, args.port, args.smtp_host, args.smtp_port, args.smtp_username, args.smtp_password, args.smtp_from)
     server = HTTPArchChatServer((args.host, args.port), chat)
     print(f"Arch Chat server listening on http://{args.host}:{args.port}")
     server.serve_forever()

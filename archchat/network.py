@@ -47,8 +47,11 @@ class ArchChatClient:
         except json.JSONDecodeError as error:
             raise NetworkError("The server returned an invalid response.") from error
 
-    def register(self, username: str, password: str) -> dict:
-        result = self._request("POST", "/register", {"username": username, "password": password})
+    def request_verification(self, username: str, email: str) -> dict:
+        return self._request("POST", "/verification/send", {"username": username, "email": email})
+
+    def register(self, username: str, password: str, email: str, code: str) -> dict:
+        result = self._request("POST", "/register", {"username": username, "password": password, "email": email, "code": code})
         self.token = result["token"]
         return result
 
