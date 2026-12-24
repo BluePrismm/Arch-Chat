@@ -1,6 +1,6 @@
 # ArchChat
 
-ArchChat is a local-first desktop messaging prototype for Linux. The interface and application logic are Python with PySide6. Your username and theme are stored in `profile.json`; an uploaded avatar is copied to `profile-picture.png`; friends and chat history are stored in SQLite on this device.
+ArchChat is a global desktop messaging application for Linux. The interface and application logic are Python with PySide6. Your username and theme are stored in `profile.json`; an uploaded avatar is copied to `profile-picture.png`; friends and chat history are stored in SQLite on this device.
 
 ## Requirements
 
@@ -16,14 +16,15 @@ cd Arch-Chat
 python3 -m archchat.install
 
 
-From the project directory, create the application-menu launcher:
+Download the source and install Arch Chat for your user:
 
 ```sh
-cd ArchChat
+git clone https://github.com/BluePrismm/Arch-Chat.git
+cd Arch-Chat
 python3 -m archchat.install
 ```
 
-The installer creates a private virtual environment and adds **Arch Chat** to your desktop's Applications menu with the transparent cyan Arch Chat mark. It installs per-user and does not require `sudo`. App data remains in the platform data directory, normally `~/.local/share/ArchChat/` on Linux.
+The installer creates a private virtual environment and adds **Arch Chat** to your desktop's Applications menu with the transparent cyan Arch Chat mark. It installs per-user and does not require `sudo` or `pip --user`, so it works with Arch Linux's externally managed Python. App data remains in the platform data directory, normally `~/.local/share/ArchChat/` on Linux.
 
 ## Registered accounts, friends, and presence
 
@@ -33,11 +34,13 @@ Arch Chat can use a shared account server for registration, login, friend reques
 python3 -m archchat.server --host 0.0.0.0 --port 8765 --database archchat-server.sqlite3
 ```
 
-The server requires a network-reachable URL such as `https://chat.example.com`. For local testing, use `http://127.0.0.1:8765`. In the app, click your profile avatar and use **Register** or **Sign in**.
+The server requires a network-reachable URL such as `https://chat.example.com`. In the app, click your profile avatar and use **Register** or **Sign in**.
 
 Each account needs a unique username and password. Use **+** in the inbox to send a friend request to another registered username. Accepted friends show **Online** or **Offline** in the conversation header. The app sends heartbeat data every few seconds and polls for new messages and presence updates.
 
 Server deployments should place this HTTP server behind HTTPS, a firewall, and a reverse proxy if it will be exposed to the Internet.
+
+Users connect through the public HTTPS URL of a deployed Arch Chat server. Set `ARCHCHAT_SERVER_URL` to that URL or enter it in the account settings.
 
 ## Run with Flatpak
 
@@ -76,22 +79,10 @@ flatpak uninstall io.github.blueprismm.archchat
 
 ## Start from a terminal
 
-From the project directory, install the package in editable mode and start Arch Chat:
+To install updates from the downloaded source tree, run the installer again. To start Arch Chat from a terminal:
 
 ```sh
-cd ~/Documents/ArchChat
-python3 -m pip install --user -e .
-python3 -m archchat
-```
-
-On systems that protect the system Python, use a virtual environment instead:
-
-```sh
-cd ~/Documents/ArchChat
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-python -m archchat
+~/.local/share/arch-chat/venv/bin/arch-chat
 ```
 
 ## Run tests
@@ -102,11 +93,11 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 
 ## Data and scope
 
-Application files are in the platform data directory, normally `~/.local/share/ArchChat/` on Linux. `profile.json` stores your chosen username. Friends are local contacts only; username lookup and message delivery between different computers need a server.
+Application files are in the platform data directory, normally `~/.local/share/ArchChat/` on Linux. `profile.json` stores your username and server settings. A deployed Arch Chat server provides global username lookup, friend requests, presence, and message delivery.
 
 Open the gear icon to check for updates, switch between dark and light themes, choose a PNG profile picture, or set a chat wallpaper from PNG, JPG, WEBP, or BMP images (maximum 20 MB, 8192 × 8192 pixels). Theme, avatar, and wallpaper preferences stay in the application data directory on this computer. The wallpaper is dimmed in dark mode and lightened in light mode for message readability.
 
-Use the composer emoji button to insert emoji, the **GIF** button to search Tenor, or the sticker button to send a PNG image. Tenor requires an API key; enter one in the GIF search dialog or set `TENOR_API_KEY`. Entered keys are saved in the local profile. Stickers and selected GIFs are stored with the local chat archive; this prototype does not deliver messages or media to other devices.
+Use the composer emoji button to insert emoji, the **GIF** button to search Tenor, or the sticker button to send a PNG image. Tenor requires an API key; enter one in the GIF search dialog or set `TENOR_API_KEY`. Entered keys are saved in the local profile. Stickers and selected GIFs are stored with the local chat archive. Direct and group calls open secure Jitsi Meet rooms.
 
 Use the **Remove** button to select friends and remove them, or use **Group** to select at least two friends and create a local group chat. Right-click a conversation to remove that conversation.
 

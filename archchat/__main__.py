@@ -33,7 +33,7 @@ def main() -> int:
     profile_store = ProfileStore(data_dir / "profile.json")
     if profile_store.username is None:
         dialog = UsernameDialog(
-            "Choose your username",
+            "Choose your global Arch Chat username. It is saved in your local profile.",
             "Pick a local username. It is saved in profile.json on this computer.",
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:

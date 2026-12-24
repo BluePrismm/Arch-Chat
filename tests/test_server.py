@@ -30,6 +30,29 @@ class ArchChatServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.chat.register("RIVER", "anotherpassword")
 
+    def test_login_accepts_correct_password_and_rejects_incorrect_password(self):
+        self.chat.register("login_user", "password123")
+        session = self.chat.login("login_user", "password123")
+        self.assertEqual(self.chat.authenticate(f"Bearer {session['token']}"), "login_user")
+        with self.assertRaisesRegex(ValueError, "incorrect password"):
+            self.chat.login("login_user", "wrong-password")
+
+    def test_verified_registration_accepts_email_code(self):
+        sent_codes = []
+        verified_server = ArchChatServer(
+            Path(self.temp_dir.name) / "verified.sqlite3",
+            mail_sender=lambda recipient, code: sent_codes.append((recipient, code)),
+        )
+        verified_server.request_verification("verified_user", "user@example.com")
+        session = verified_server.register(
+            "verified_user",
+            "password123",
+            "user@example.com",
+            sent_codes[0][1],
+        )
+        self.assertEqual(sent_codes[0][0], "user@example.com")
+        self.assertEqual(verified_server.authenticate(f"Bearer {session['token']}"), "verified_user")
+
     def test_logout_invalidates_session(self):
         session = self.chat.register("logout_user", "password123")
         authorization = f"Bearer {session['token']}"

@@ -32,7 +32,10 @@ class ArchChatClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 payload = response.read()
         except urllib.error.HTTPError as error:
-            payload = error.read()
+            try:
+                payload = error.read()
+            finally:
+                error.close()
             try:
                 detail = json.loads(payload.decode("utf-8")).get("error", str(error))
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -50,7 +53,7 @@ class ArchChatClient:
     def request_verification(self, username: str, email: str) -> dict:
         return self._request("POST", "/verification/send", {"username": username, "email": email})
 
-    def register(self, username: str, password: str, email: str, code: str) -> dict:
+    def register(self, username: str, password: str, email: str = "", code: str = "") -> dict:
         result = self._request("POST", "/register", {"username": username, "password": password, "email": email, "code": code})
         self.token = result["token"]
         return result
@@ -77,6 +80,20 @@ class ArchChatClient:
 
     def send(self, recipient: str, text: str) -> dict:
         return self._request("POST", "/messages", {"recipient": recipient, "text": text}, authenticated=True)
+
+    def create_call(self, participants: list[str], kind: str = "voice", room: str = "") -> dict:
+        return self._request(
+            "POST",
+            "/calls/create",
+            {"participants": participants, "kind": kind, "room": room},
+            authenticated=True,
+        )
+
+    def respond_to_call(self, call_id: str, action: str) -> dict:
+        return self._request("POST", "/calls/respond", {"call_id": call_id, "action": action}, authenticated=True)
+
+    def poll_calls(self, after_id: int = 0) -> dict:
+        return self._request("GET", "/calls/poll?" + urlencode({"after": after_id}), authenticated=True)
 
     def logout(self) -> dict:
         result = self._request("POST", "/logout", {}, authenticated=True)

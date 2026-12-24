@@ -21,7 +21,7 @@ def desktop_entry(executable: Path) -> str:
         "Type=Application\n"
         "Name=Arch Chat\n"
         "GenericName=Messaging Client\n"
-        "Comment=Local-first messaging for Linux\n"
+        "Comment=Global direct and group messaging for Linux\n"
         f"Exec={command}\n"
         f"TryExec={command}\n"
         f"Icon={APP_ID}\n"

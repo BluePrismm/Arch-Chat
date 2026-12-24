@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
 import tempfile
+from unittest.mock import call, patch
 
 from PySide6.QtGui import QImage
 from PySide6.QtSvg import QSvgRenderer
@@ -8,8 +9,9 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushB
 
 from archchat.profile import ProfileStore
 from archchat.store import ChatStore
-from archchat.ui import EmojiPicker, SettingsDialog, TenorGifDialog, _display_name, _is_owner
+from archchat.ui import AccountDialog, EmojiPicker, SettingsDialog, TenorGifDialog, _display_name, _is_owner
 from archchat.ui import MainWindow, WallpaperViewport, _style_message_box
+from archchat.updater import ReleaseUpdate
 
 
 class SettingsUiTests(unittest.TestCase):
@@ -24,6 +26,96 @@ class SettingsUiTests(unittest.TestCase):
         button.click()
         self.assertEqual(dialog.result(), SettingsDialog.CHECK_UPDATES)
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_check_updates_action_starts_manual_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            profile.save_username("north_star")
+            store = ChatStore(Path(directory) / "chat.sqlite3")
+            window = MainWindow(store, profile)
+            try:
+                check_result = SettingsDialog.CHECK_UPDATES
+                with patch("archchat.ui.SettingsDialog") as dialog_type:
+                    dialog_type.SIGN_OUT = SettingsDialog.SIGN_OUT
+                    dialog_type.CHECK_UPDATES = check_result
+                    dialog_type.return_value.exec.return_value = check_result
+                    with patch.object(window, "check_for_updates") as check_updates:
+                        window.open_settings()
+                check_updates.assert_called_once_with(manual=True)
+            finally:
+                window.close()
+                store.close()
+
+    def test_available_update_prompts_yes_or_no_and_installs_only_on_yes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            profile.save_username("north_star")
+            store = ChatStore(Path(directory) / "chat.sqlite3")
+            window = MainWindow(store, profile)
+            update = ReleaseUpdate("1.2.0", "https://github.com/example/update.whl", "a" * 64, "update.whl")
+            yes_value = QMessageBox.StandardButton.Yes
+            no_value = QMessageBox.StandardButton.No
+            try:
+                with patch("archchat.ui.QMessageBox") as message_box, patch(
+                    "archchat.ui._style_message_box"
+                ), patch.object(window, "_install_update") as install_update:
+                    message_box.StandardButton = QMessageBox.StandardButton
+                    message_box.Icon = QMessageBox.Icon
+                    yes_button, no_button = object(), object()
+                    message_box.return_value.addButton.side_effect = [yes_button, no_button]
+                    message_box.return_value.clickedButton.return_value = yes_button
+                    window._on_update_checked(update)
+                    self.assertEqual(
+                        message_box.return_value.addButton.call_args_list,
+                        [
+                            call(yes_value),
+                            call(no_value),
+                        ],
+                    )
+                    install_update.assert_called_once_with(update)
+
+                    message_box.return_value.reset_mock()
+                    message_box.return_value.addButton.side_effect = [yes_button, no_button]
+                    message_box.return_value.clickedButton.return_value = no_button
+                    window._on_update_checked(update)
+                    install_update.assert_called_once_with(update)
+            finally:
+                window.close()
+                store.close()
+
+    def test_manual_check_reports_when_no_update_is_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            profile.save_username("north_star")
+            store = ChatStore(Path(directory) / "chat.sqlite3")
+            window = MainWindow(store, profile, "BluePrismm/Arch-Chat")
+            window.manual_update_check = True
+            try:
+                with patch("archchat.ui._show_message") as show_message:
+                    window._on_update_checked(None)
+                self.assertFalse(window.manual_update_check)
+                self.assertIn("No newer stable release", show_message.call_args.args[2])
+            finally:
+                window.close()
+                store.close()
+
+    def test_account_dialog_registers_using_its_server_field(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            dialog = AccountDialog(profile)
+            dialog.account_server_input.setText("http://127.0.0.1:8765")
+            dialog.username_input.setText("north_star")
+            dialog.password_input.setText("password123")
+            with patch("archchat.ui.ArchChatClient") as client_type:
+                client_type.return_value.register.return_value = {
+                    "username": "north_star",
+                    "token": "session-token",
+                }
+                dialog._authenticate(True)
+            client_type.return_value.register.assert_called_once_with("north_star", "password123")
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            self.assertEqual(profile.server_url, "http://127.0.0.1:8765")
+            self.assertEqual(profile.account_token, "session-token")
 
     def test_emoji_picker_offers_multiple_emojis(self):
         picker = EmojiPicker()

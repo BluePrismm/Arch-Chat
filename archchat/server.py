@@ -1,4 +1,5 @@
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import ssl
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,7 +28,7 @@ class ArchChatServer:
     def __init__(
         self,
         database: str | Path,
-        host: str = "127.0.0.1",
+        host: str = "0.0.0.0",
         port: int = 8765,
         smtp_host: str = "",
         smtp_port: int = 587,
@@ -49,11 +51,16 @@ class ArchChatServer:
         self._tokens = {}
         self._create_schema()
 
+    @contextmanager
     def _connect(self):
         connection = sqlite3.connect(self.database, timeout=10)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _create_schema(self):
         with self._connect() as connection:
@@ -87,6 +94,16 @@ class ArchChatServer:
                     code_hash TEXT NOT NULL,
                     expires_at TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS call_signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    call_id TEXT NOT NULL,
+                    sender_key TEXT NOT NULL,
+                    recipient_key TEXT NOT NULL,
+                    room TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    sent_at TEXT NOT NULL
                 );
             """)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(users)").fetchall()}
@@ -159,6 +176,18 @@ class ArchChatServer:
     def register(self, username: str, password: str, email: str = "", code: str = ""):
         clean = normalize_username(username)
         key = clean.casefold()
+        if not email.strip() and not code.strip():
+            with self._lock, self._connect() as connection:
+                if connection.execute("SELECT 1 FROM users WHERE username_key = ?", (key,)).fetchone():
+                    raise ValueError("That username is already registered.")
+                salt = secrets.token_hex(16)
+                password_hash = self._hash_password(password, salt)
+                now = utc_now()
+                connection.execute(
+                    "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (clean, key, password_hash, salt, now, now, "", "", now),
+                )
+            return self._create_session(key)
         clean_email = self.normalize_email(email)
         email_key = clean_email
         clean_code = re.sub(r"[^0-9]", "", code)
@@ -178,7 +207,7 @@ class ArchChatServer:
             if pending["attempts"] >= 5:
                 raise ValueError("Too many verification attempts. Request a new code.")
             code_hash = hashlib.sha256(clean_code.encode()).hexdigest()
-            if not hashlib.compare_digest(code_hash, pending["code_hash"]):
+            if not secrets.compare_digest(code_hash, pending["code_hash"]):
                 connection.execute(
                     "UPDATE pending_verifications SET attempts = attempts + 1 WHERE username_key = ?",
                     (key,),
@@ -205,7 +234,7 @@ class ArchChatServer:
             user = connection.execute("SELECT * FROM users WHERE username_key = ?", (key,)).fetchone()
         if not user:
             raise ValueError("Unknown username or incorrect password.")
-        actual = hashlib.compare_digest(self._hash_password(password, user["salt"]), user["password_hash"])
+        actual = secrets.compare_digest(self._hash_password(password, user["salt"]), user["password_hash"])
         if not actual:
             raise ValueError("Unknown username or incorrect password.")
         return self._create_session(key)
@@ -332,7 +361,7 @@ class ArchChatServer:
                 JOIN users u ON u.username_key = m.sender_key
                 WHERE m.id > ? AND (m.sender_key = ? OR m.recipient_key = ?)
                 ORDER BY m.id
-            """, (after_id, username_key, username_key, username_key)).fetchall()
+            """, (after_id, username_key, username_key)).fetchall()
             accepted = connection.execute("""
                 SELECT u.username, u.username_key, u.last_seen
                 FROM friendships f JOIN users u ON u.username_key = CASE
@@ -350,6 +379,68 @@ class ArchChatServer:
             "presence": presence,
             "friends": self.friends(username_key)["friends"],
         }
+
+    def create_call(self, sender: str, participants: list, kind: str, room: str = ""):
+        clean_kind = kind if kind in {"voice", "video"} else "voice"
+        call_id = uuid.uuid4().hex
+        clean_room = room.strip() or f"ArchChat-{call_id}"
+        target_keys = []
+        with self._lock, self._connect() as connection:
+            for participant in participants:
+                target = normalize_username(str(participant)).casefold()
+                if target == sender:
+                    continue
+                accepted = connection.execute("""
+                    SELECT 1 FROM friendships
+                    WHERE status = 'accepted' AND
+                    ((requester_key = ? AND recipient_key = ?) OR (requester_key = ? AND recipient_key = ?))
+                """, (sender, target, target, sender)).fetchone()
+                if not accepted:
+                    raise ValueError(f"@{participant} is not an accepted friend.")
+                target_keys.append(target)
+            if not target_keys:
+                raise ValueError("Choose at least one friend for the call.")
+            now = utc_now()
+            for target in target_keys:
+                connection.execute(
+                    "INSERT INTO call_signals (call_id, sender_key, recipient_key, room, kind, action, sent_at) VALUES (?, ?, ?, ?, ?, 'invite', ?)",
+                    (call_id, sender, target, clean_room, clean_kind, now),
+                )
+        return {"call_id": call_id, "room": clean_room, "kind": clean_kind}
+
+    def respond_to_call(self, username_key: str, call_id: str, action: str):
+        clean_action = action if action in {"accepted", "declined", "ended"} else "ended"
+        clean_call_id = str(call_id).strip()
+        if not clean_call_id:
+            raise ValueError("Missing call identifier.")
+        with self._lock, self._connect() as connection:
+            call = connection.execute("""
+                SELECT sender_key, recipient_key, room, kind
+                FROM call_signals
+                WHERE call_id = ? AND (sender_key = ? OR recipient_key = ?)
+                ORDER BY id DESC LIMIT 1
+            """, (clean_call_id, username_key, username_key)).fetchone()
+            if not call:
+                raise ValueError("Call not found.")
+            connection.execute(
+                "INSERT INTO call_signals (call_id, sender_key, recipient_key, room, kind, action, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (clean_call_id, call["sender_key"], call["recipient_key"], call["room"], call["kind"], clean_action, utc_now()),
+            )
+        return {"responded": True, "action": clean_action}
+
+    def poll_calls(self, username_key: str, after_id: int):
+        with self._lock, self._connect() as connection:
+            rows = connection.execute("""
+                SELECT c.id, c.call_id, c.sender_key, c.recipient_key, c.room, c.kind, c.action, c.sent_at,
+                       sender.username AS sender_name,
+                       recipient.username AS recipient_name
+                FROM call_signals c
+                JOIN users sender ON sender.username_key = c.sender_key
+                JOIN users recipient ON recipient.username_key = c.recipient_key
+                WHERE c.id > ? AND (c.sender_key = ? OR c.recipient_key = ?)
+                ORDER BY c.id
+            """, (after_id, username_key, username_key)).fetchall()
+        return {"calls": [dict(row) for row in rows]}
 
     def authenticate(self, authorization: str | None):
         if not authorization or not authorization.startswith("Bearer "):
@@ -438,8 +529,17 @@ class ArchChatHandler(BaseHTTPRequestHandler):
                 result = self.server.chat.friend_decision(self._actor(), data.get("username", ""), bool(data.get("accept")))
             elif path == "/messages":
                 result = self.server.chat.send_message(self._actor(), data.get("recipient", ""), data.get("text", ""))
-            elif path == "/test-email":
-                result = self.server.chat.send_test_email(data.get("recipient", ""))
+            elif path == "/calls/create":
+                result = self.server.chat.create_call(
+                    self._actor(),
+                    data.get("participants", []),
+                    data.get("kind", "voice"),
+                    data.get("room", ""),
+                )
+            elif path == "/calls/respond":
+                result = self.server.chat.respond_to_call(
+                    self._actor(), data.get("call_id", ""), data.get("action", "ended")
+                )
             else:
                 self._json(404, {"error": "Unknown endpoint."})
                 return
@@ -455,6 +555,9 @@ class ArchChatHandler(BaseHTTPRequestHandler):
             if parsed.path == "/poll":
                 after = int(parse_qs(parsed.query).get("after", ["0"])[0])
                 result = self.server.chat.poll(self._actor(), after)
+            elif parsed.path == "/calls/poll":
+                after = int(parse_qs(parsed.query).get("after", ["0"])[0])
+                result = self.server.chat.poll_calls(self._actor(), after)
             elif parsed.path == "/presence":
                 result = self.server.chat.friends(self._actor())
             elif parsed.path == "/health":

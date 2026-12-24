@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import webbrowser
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, QUrlQuery
 from PySide6.QtGui import QColor, QIcon, QImageReader, QMovie, QPainter, QPainterPath, QPalette, QPixmap
@@ -330,8 +331,9 @@ class AccountDialog(QDialog):
         layout.addWidget(title)
 
         layout.addWidget(QLabel("Server URL"))
-        self.server_input = QLineEdit(profile_store.server_url or "http://127.0.0.1:8765")
-        layout.addWidget(self.server_input)
+        default_server = os.environ.get("ARCHCHAT_SERVER_URL", "")
+        self.account_server_input = QLineEdit(profile_store.server_url or default_server)
+        layout.addWidget(self.account_server_input)
         layout.addWidget(QLabel("Username"))
         self.username_input = QLineEdit(profile_store.username or "")
         self.username_input.setMaxLength(24)
@@ -361,7 +363,7 @@ class AccountDialog(QDialog):
         try:
             username = normalize_username(self.username_input.text())
             password = self.password_input.text()
-            server_url = self.server_input.text().strip().rstrip("/")
+            server_url = self.account_server_input.text().strip().rstrip("/")
             if not server_url:
                 raise ValueError("Enter the server URL.")
             client = ArchChatClient(server_url)
@@ -554,6 +556,8 @@ class SettingsDialog(QDialog):
         self.account_username = result["username"]
         self.account_token = result["token"]
         self.account_status.setText(f"Signed in as @{result['username']}")
+        self.last_message_id = 0
+        self.last_call_id = 0
         self.accept()
 
     @property
@@ -651,6 +655,66 @@ class EmojiPicker(QDialog):
     def _choose(self, emoji: str) -> None:
         self.emoji = emoji
         self.accept()
+
+
+class GamesDialog(QDialog):
+    """Chooser for built-in games available from the main rail."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Games")
+        self.setModal(True)
+        self.setFixedSize(360, 220)
+        self.selected_game = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        title = QLabel("Play a game")
+        title.setObjectName("dialogTitle")
+        layout.addWidget(title)
+
+        subtitle = QLabel("Choose a local game")
+        subtitle.setObjectName("dialogNote")
+        layout.addWidget(subtitle)
+
+        games = QGridLayout()
+        games.setSpacing(12)
+
+        minesweeper = QPushButton("💣\nMinesweeper")
+        minesweeper.setObjectName("minesweeperButton")
+        minesweeper.setAccessibleName("Minesweeper")
+        minesweeper.setToolTip("Play Minesweeper")
+        minesweeper.setFixedHeight(74)
+        minesweeper.clicked.connect(lambda _checked=False: self._choose("Minesweeper"))
+        games.addWidget(minesweeper, 0, 0)
+
+        snake = QPushButton("🐍\nSnake")
+        snake.setObjectName("snakeButton")
+        snake.setAccessibleName("Snake")
+        snake.setToolTip("Play Snake")
+        snake.setFixedHeight(74)
+        snake.clicked.connect(lambda _checked=False: self._choose("Snake"))
+        games.addWidget(snake, 0, 1)
+
+        layout.addLayout(games, 1)
+
+        close = QPushButton("Close")
+        close.setObjectName("secondaryButton")
+        close.clicked.connect(self.reject)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(close)
+        layout.addLayout(actions)
+
+    def _choose(self, game: str) -> None:
+        self.selected_game = game
+        self.accept()
+
+
+# A short alias keeps the picker easy to discover for extensions and tests.
+GamePicker = GamesDialog
 
 
 class TenorGifDialog(QDialog):
@@ -871,6 +935,8 @@ class MainWindow(QMainWindow):
         server_url = profile_store.server_url or os.environ.get("ARCHCHAT_SERVER_URL", "")
         self.network = ArchChatClient(server_url, profile_store.account_token) if server_url else None
         self.last_message_id = 0
+        self.last_call_id = 0
+        self.active_call_rooms: dict[str, str] = {}
         self.presence_by_username = {}
         self.seen_friend_requests = set()
         self.network_timer = QTimer(self)
@@ -922,6 +988,13 @@ class MainWindow(QMainWindow):
         messages.setAccessibleName("Messages")
         messages.setFixedSize(46, 46)
         layout.addWidget(messages, 0, Qt.AlignmentFlag.AlignHCenter)
+        games = QPushButton("🎮")
+        games.setObjectName("gamesButton")
+        games.setToolTip("Games: Minesweeper and Snake")
+        games.setAccessibleName("Games")
+        games.setFixedSize(46, 46)
+        games.clicked.connect(self.open_games)
+        layout.addWidget(games, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
         profile = QPushButton(self.username[0].upper())
         profile.setObjectName("profileAvatar")
@@ -1008,7 +1081,7 @@ class MainWindow(QMainWindow):
         self.conversation_list.customContextMenuRequested.connect(self.show_conversation_menu)
         layout.addWidget(self.conversation_list, 1)
 
-        footer = QLabel(f"●  LOCAL ARCHIVE   ·   v{__version__}")
+        footer = QLabel(f"●  GLOBAL CHAT   ·   v{__version__}")
         footer.setObjectName("inboxFooter")
         layout.addWidget(self._separator())
         layout.addWidget(footer)
@@ -1041,6 +1114,18 @@ class MainWindow(QMainWindow):
         person.addWidget(self.chat_handle)
         header_layout.addLayout(person)
         header_layout.addStretch(1)
+        voice_call = QPushButton("☎")
+        voice_call.setObjectName("toolButton")
+        voice_call.setToolTip("Start voice call")
+        voice_call.setAccessibleName("Start voice call")
+        voice_call.clicked.connect(lambda: self.start_call("voice"))
+        header_layout.addWidget(voice_call)
+        video_call = QPushButton("▣")
+        video_call.setObjectName("toolButton")
+        video_call.setToolTip("Start video call")
+        video_call.setAccessibleName("Start video call")
+        video_call.clicked.connect(lambda: self.start_call("video"))
+        header_layout.addWidget(video_call)
         layout.addWidget(header)
         layout.addWidget(self._separator())
 
@@ -1097,7 +1182,7 @@ class MainWindow(QMainWindow):
         hint = QHBoxLayout()
         enter_hint = QLabel("ENTER TO SEND")
         enter_hint.setObjectName("composerHint")
-        local_hint = QLabel("LOCAL CHAT")
+        local_hint = QLabel("GLOBAL CHAT")
         local_hint.setObjectName("composerHint")
         hint.addWidget(enter_hint)
         hint.addStretch(1)
@@ -1298,6 +1383,10 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.message_input.insert(dialog.emoji)
 
+    def open_games(self) -> None:
+        dialog = GamesDialog(self)
+        dialog.exec()
+
     def open_gif_picker(self) -> None:
         conversation = self.selected_conversation()
         if not conversation:
@@ -1476,6 +1565,9 @@ class MainWindow(QMainWindow):
             self.refresh_profile_button()
             self.refresh()
             return
+        if result == SettingsDialog.CHECK_UPDATES:
+            self.check_for_updates(manual=True)
+            return
         if result != QDialog.DialogCode.Accepted:
             return
         try:
@@ -1499,6 +1591,7 @@ class MainWindow(QMainWindow):
                 self.username = dialog.account_username
                 self.network = ArchChatClient(self.profile_store.server_url, dialog.account_token)
                 self.last_message_id = 0
+                self.last_call_id = 0
                 self.network_timer.start()
 
     def apply_theme(self, theme: str) -> None:
@@ -1568,16 +1661,14 @@ class MainWindow(QMainWindow):
         prompt.setIcon(QMessageBox.Icon.Information)
         prompt.setWindowTitle("Arch Chat update available")
         prompt.setText(f"Arch Chat {update.version} is available.")
-        prompt.setInformativeText("Install it now? Your local profile, friends, and chat history will be kept.")
+        prompt.setInformativeText("Would you like to update now? Your local profile, friends, and chat history will be kept.")
         _style_message_box(prompt, self.current_theme)
-        update_button = prompt.addButton("Update now", QMessageBox.ButtonRole.AcceptRole)
-        remind_button = prompt.addButton("Remind me in an hour", QMessageBox.ButtonRole.RejectRole)
-        prompt.setDefaultButton(remind_button)
+        update_button = prompt.addButton(QMessageBox.StandardButton.Yes)
+        prompt.addButton(QMessageBox.StandardButton.No)
+        prompt.setDefaultButton(QMessageBox.StandardButton.No)
         prompt.exec()
         if prompt.clickedButton() is update_button:
             self._install_update(update)
-        else:
-            self._schedule_update_reminder()
 
     def _on_update_check_failed(self, error: str) -> None:
         self.update_checker = None
@@ -1636,6 +1727,7 @@ class MainWindow(QMainWindow):
         self.username = dialog.result_username
         self.network = ArchChatClient(self.profile_store.server_url, dialog.result_token)
         self.last_message_id = 0
+        self.last_call_id = 0
         self.network_timer.start()
         self.refresh_profile_button()
         self.refresh()
@@ -1645,6 +1737,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self.network.heartbeat()
+            self.handle_call_events()
             result = self.network.poll(self.last_message_id)
             changed = False
             for message in result.get("messages", []):
@@ -1685,3 +1778,48 @@ class MainWindow(QMainWindow):
             marker = "●" if online else "○"
             state = "Online" if online else "Offline"
             self.chat_handle.setText(f"{marker}  {conversation.handle}  ·  {state}" if self.network else "●  " + conversation.handle)
+
+    def start_call(self, kind: str) -> None:
+        conversation = self.selected_conversation()
+        if not conversation:
+            _show_message(self, "Select a conversation", "Choose a direct or group conversation first.", QMessageBox.Icon.Warning)
+            return
+        if not self.network:
+            _show_message(self, "Sign in required", "Sign in to a global Arch Chat server before starting a call.", QMessageBox.Icon.Warning)
+            return
+        members = self.store.list_group_members(conversation.id)
+        participants = members or [conversation.handle.lstrip("@")] 
+        try:
+            result = self.network.create_call(participants, kind)
+            room = str(result["room"])
+            call_id = str(result["call_id"])
+            self.active_call_rooms[call_id] = room
+            webbrowser.open(f"https://meet.jit.si/{room}", new=2, autoraise=True)
+        except (NetworkError, ValueError) as error:
+            _show_message(self, "Could not start call", str(error), QMessageBox.Icon.Warning)
+
+    def handle_call_events(self) -> None:
+        if not self.network:
+            return
+        try:
+            result = self.network.poll_calls(self.last_call_id)
+            for event in result.get("calls", []):
+                self.last_call_id = max(self.last_call_id, int(event["id"]))
+                action = event["action"]
+                call_id = str(event["call_id"])
+                if action == "invite" and event["recipient_name"].casefold() == self.username.casefold():
+                    answer = QMessageBox.question(
+                        self,
+                        f"Incoming {event['kind']} call",
+                        f"@{event['sender_name']} is calling you.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    accepted = answer == QMessageBox.StandardButton.Yes
+                    self.network.respond_to_call(call_id, "accepted" if accepted else "declined")
+                    if accepted:
+                        room = str(event["room"])
+                        self.active_call_rooms[call_id] = room
+                        webbrowser.open(f"https://meet.jit.si/{room}", new=2, autoraise=True)
+        except NetworkError:
+            pass
