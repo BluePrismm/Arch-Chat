@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushB
 
 from archchat.profile import ProfileStore
 from archchat.store import ChatStore
-from archchat.ui import EmojiPicker, SettingsDialog, TenorGifDialog
+from archchat.ui import EmojiPicker, SettingsDialog, TenorGifDialog, _display_name, _is_owner
 from archchat.ui import MainWindow, WallpaperViewport, _style_message_box
 
 
@@ -94,6 +94,13 @@ class SettingsUiTests(unittest.TestCase):
             finally:
                 window.close()
                 store.close()
+
+    def test_owner_tag_requires_exact_username(self):
+        self.assertTrue(_is_owner("That1George"))
+        self.assertTrue(_is_owner("@That1George"))
+        self.assertFalse(_is_owner("that1george"))
+        self.assertFalse(_is_owner("That1George1"))
+        self.assertEqual(_display_name("That1George"), "That1George [OWNER]")
 
 
 if __name__ == "__main__":

@@ -68,6 +68,17 @@ QDialog, QMessageBox { background: #dddddd; color: #000000; }
 """
 
 
+OWNER_USERNAME = "That1George"
+
+
+def _is_owner(username: str) -> bool:
+    return username.lstrip("@") == OWNER_USERNAME
+
+
+def _display_name(username: str) -> str:
+    return f"{username} [OWNER]" if _is_owner(username) else username
+
+
 def _local_time(value: str) -> str:
     return datetime.fromisoformat(value).astimezone().strftime("%-I:%M %p")
 
@@ -212,7 +223,7 @@ class ConversationRow(QPushButton):
         copy = QVBoxLayout()
         copy.setSpacing(4)
         top = QHBoxLayout()
-        name = QLabel(conversation.name)
+        name = QLabel(_display_name(conversation.name))
         name.setObjectName("conversationName")
         time = QLabel(_list_time(conversation.updated_at))
         time.setObjectName("conversationTime")
@@ -850,8 +861,7 @@ class MainWindow(QMainWindow):
         profile = QPushButton(self.username[0].upper())
         profile.setObjectName("profileAvatar")
         profile.setFixedSize(38, 38)
-        profile.setToolTip(f"@{self.username} · Profile and settings")
-        profile.setAccessibleName("Profile and settings")
+        profile.setToolTip(f"@{self.username} · Profile and settings" + (" · OWNER" if _is_owner(self.username) else ""))
         profile.clicked.connect(self.open_settings)
         layout.addWidget(profile, 0, Qt.AlignmentFlag.AlignHCenter)
         self.profile_button = profile
@@ -1030,7 +1040,7 @@ class MainWindow(QMainWindow):
         unread = sum(conversation.unread for conversation in self.conversations)
         footer = self.findChild(QLabel, "inboxFooter")
         if footer:
-            footer.setText(f"●  @{self.username}   ·   {len(self.store.list_friends())} FRIENDS   ·   v{__version__}")
+            footer.setText(f"●  @{self.username}   ·   {len(self.store.list_friends())} FRIENDS   ·   v{__version__}" + ("   ·   OWNER" if _is_owner(self.username) else ""))
         self.unread_filter.setText(f"Unread  {unread}")
         self.render_messages()
 
@@ -1098,7 +1108,7 @@ class MainWindow(QMainWindow):
             return
         self.header_avatar.setText(conversation.avatar)
         self.header_avatar.setStyleSheet(f"background: {conversation.color};")
-        self.chat_name.setText(conversation.name)
+        self.chat_name.setText(_display_name(conversation.name))
         online = self.presence_by_username.get(conversation.name, False)
         marker = "●" if online else "○"
         state = "Online" if online else "Offline"
@@ -1158,7 +1168,7 @@ class MainWindow(QMainWindow):
             row_layout.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
 
             author = QHBoxLayout()
-            author_name = QLabel(self.username if message.mine else conversation.name)
+            author_name = QLabel(_display_name(self.username if message.mine else conversation.name))
             author_name.setObjectName("messageAuthor")
             author_time = QLabel(_local_time(message.sent_at))
             author_time.setObjectName("messageTime")
@@ -1290,7 +1300,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.username = self.profile_store.save_username(dialog.username)
-        self.profile_button.setToolTip(f"@{self.username} · Edit username")
+        self.profile_button.setToolTip(f"@{self.username} · Edit username" + (" · OWNER" if _is_owner(self.username) else ""))
         self.refresh_profile_button()
         self.refresh()
 
