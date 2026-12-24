@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Arch Chat
+GenericName=Messaging Client
+Comment=Local-first messaging for Linux
+Exec=archchat
+Icon=io.github.blueprismm.archchat
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
+StartupWMClass=io.github.blueprismm.archchat
