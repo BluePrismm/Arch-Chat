@@ -187,5 +187,20 @@ class ProfileStore:
             data.pop("account_token", None)
         self._write_data(data)
 
+    def save_account_session(self, username: str, server_url: str, token: str) -> str:
+        clean_username = normalize_username(username)
+        clean_server_url = server_url.strip().rstrip("/")
+        clean_token = token.strip()
+        if not clean_server_url:
+            raise ValueError("Enter the server URL.")
+        if not clean_token:
+            raise ValueError("The server returned an empty account token.")
+        data = self._read_data()
+        data["username"] = clean_username
+        data["server_url"] = clean_server_url
+        data["account_token"] = clean_token
+        self._write_data(data)
+        return clean_username
+
     def sign_out(self) -> None:
         self.save_account_token(None)

@@ -98,6 +98,19 @@ class ProfileStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profile.save_background(source)
 
+    def test_account_session_is_saved_together(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile_path = Path(temp_dir) / "profile.json"
+            profile = ProfileStore(profile_path)
+            self.assertEqual(
+                profile.save_account_session("north_star", "http://127.0.0.1:8765/", "session-token"),
+                "north_star",
+            )
+            reloaded = ProfileStore(profile_path)
+            self.assertEqual(reloaded.username, "north_star")
+            self.assertEqual(reloaded.server_url, "http://127.0.0.1:8765")
+            self.assertEqual(reloaded.account_token, "session-token")
+
 
 if __name__ == "__main__":
     unittest.main()

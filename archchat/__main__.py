@@ -2,6 +2,7 @@ import sys
 import os
 from pathlib import Path
 import subprocess
+import shutil
 
 from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
@@ -14,6 +15,25 @@ from archchat.updater import UpdateError, load_repository
 from archchat import __desktop_id__
 
 
+def resolve_app_data_dir() -> Path:
+    data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    for legacy_name in ("archchat", "arch-chat"):
+        legacy_dir = data_dir.parent / legacy_name
+        if legacy_dir == data_dir or not legacy_dir.is_dir():
+            continue
+        for source in legacy_dir.rglob("*"):
+            relative = source.relative_to(legacy_dir)
+            destination = data_dir / relative
+            if source.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif not destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    return data_dir
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("ArchChat")
@@ -23,7 +43,7 @@ def main() -> int:
     app.setOrganizationName("ArchChat")
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "arch-chat.svg")))
 
-    data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
+    data_dir = resolve_app_data_dir()
     update_config_error = None
     try:
         update_repository = load_repository(data_dir / "update-source.json")

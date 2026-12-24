@@ -450,12 +450,13 @@ class AccountDialog(QDialog):
         except (ValueError, NetworkError) as error:
             _show_account_error(self, error)
             return
-        self.profile_store.save_username(username)
-        self.profile_store.save_server_url(server_url)
-        self.profile_store.save_account_token(result["token"])
-        self.result_username = username
+        saved_username = self.profile_store.save_account_session(
+            result["username"], server_url, result["token"]
+        )
+        self.result_username = saved_username
         self.result_token = result["token"]
-        _show_account_success(self, username, register)
+        self.password_input.clear()
+        _show_account_success(self, saved_username, register)
         self.accept()
 
 
@@ -645,15 +646,13 @@ class SettingsDialog(QDialog):
         except (ValueError, NetworkError) as error:
             _show_account_error(self, error)
             return
-        self.profile_store.save_username(result["username"])
-        self.profile_store.save_server_url(server_url)
-        self.profile_store.save_account_token(result["token"])
-        self.account_username = result["username"]
-        self.account_token = result["token"]
-        self.account_status.setText(f"Signed in as @{result['username']}")
-        self.last_message_id = 0
-        self.last_call_id = 0
-        _show_account_success(self, result["username"], register)
+        saved_username = self.profile_store.save_account_session(
+            result["username"], server_url, result["token"]
+        )
+        self.result_username = saved_username
+        self.result_token = result["token"]
+        self.password_input.clear()
+        _show_account_success(self, saved_username, register)
         self.accept()
 
     def _change_account_username(self) -> None:
@@ -2189,95 +2188,3 @@ class MainWindow(QMainWindow):
         self.network_timer.start()
         self.refresh_profile_button()
         self.refresh()
-
-    def poll_network(self) -> None:
-        if not self.network:
-            return
-        try:
-            self.network.heartbeat()
-            self.handle_call_events()
-            result = self.network.poll(self.last_message_id)
-            changed = False
-            for message in result.get("messages", []):
-                sender = message["sender_name"]
-                if sender.casefold() != self.username.casefold():
-                    self.store.receive_message(sender, message["text"], message["sent_at"])
-                    changed = True
-                self.last_message_id = max(self.last_message_id, int(message["id"]))
-            for friend in result.get("friends", []):
-                if friend["status"] == "accepted":
-                    self.store.ensure_friend(friend["username"])
-                    changed = True
-                elif friend.get("incoming") and friend["username"] not in self.seen_friend_requests:
-                    self.seen_friend_requests.add(friend["username"])
-                    answer = QMessageBox.question(
-                        self,
-                        "Friend request",
-                        f"@{friend['username']} wants to add you as a friend.",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    )
-                    try:
-                        self.network.friend_decision(friend["username"], answer == QMessageBox.StandardButton.Yes)
-                    except NetworkError as error:
-                        _show_message(self, "Friend request failed", str(error), QMessageBox.Icon.Warning)
-                    changed = True
-            self.presence_by_username = result.get("presence", {})
-            if changed:
-                self.refresh()
-            else:
-                self.refresh_presence()
-        except NetworkError:
-            self.refresh_presence()
-
-    def refresh_presence(self) -> None:
-        conversation = self.selected_conversation()
-        if conversation:
-            online = self.presence_by_username.get(conversation.name, False)
-            marker = "●" if online else "○"
-            state = "Online" if online else "Offline"
-            self.chat_handle.setText(f"{marker}  {conversation.handle}  ·  {state}" if self.network else "●  " + conversation.handle)
-
-    def start_call(self, kind: str) -> None:
-        conversation = self.selected_conversation()
-        if not conversation:
-            _show_message(self, "Select a conversation", "Choose a direct or group conversation first.", QMessageBox.Icon.Warning)
-            return
-        if not self.network:
-            _show_message(self, "Sign in required", "Sign in to a global Arch Chat server before starting a call.", QMessageBox.Icon.Warning)
-            return
-        members = self.store.list_group_members(conversation.id)
-        participants = members or [conversation.handle.lstrip("@")] 
-        try:
-            result = self.network.create_call(participants, kind)
-            room = str(result["room"])
-            call_id = str(result["call_id"])
-            self.active_call_rooms[call_id] = room
-            webbrowser.open(f"https://meet.jit.si/{room}", new=2, autoraise=True)
-        except (NetworkError, ValueError) as error:
-            _show_message(self, "Could not start call", str(error), QMessageBox.Icon.Warning)
-
-    def handle_call_events(self) -> None:
-        if not self.network:
-            return
-        try:
-            result = self.network.poll_calls(self.last_call_id)
-            for event in result.get("calls", []):
-                self.last_call_id = max(self.last_call_id, int(event["id"]))
-                action = event["action"]
-                call_id = str(event["call_id"])
-                if action == "invite" and event["recipient_name"].casefold() == self.username.casefold():
-                    answer = QMessageBox.question(
-                        self,
-                        f"Incoming {event['kind']} call",
-                        f"@{event['sender_name']} is calling you.",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.Yes,
-                    )
-                    accepted = answer == QMessageBox.StandardButton.Yes
-                    self.network.respond_to_call(call_id, "accepted" if accepted else "declined")
-                    if accepted:
-                        room = str(event["room"])
-                        self.active_call_rooms[call_id] = room
-                        webbrowser.open(f"https://meet.jit.si/{room}", new=2, autoraise=True)
-        except NetworkError:
-            pass
