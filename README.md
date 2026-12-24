@@ -30,6 +30,41 @@ The installer creates a private virtual environment and adds **Arch Chat** to yo
 
 To launch from a terminal instead, run `python3 -m archchat` from the source directory after installing the project dependencies.
 
+## Run with Flatpak
+
+Install Flatpak and Flatpak Builder, then add Flathub:
+
+```sh
+# Debian/Ubuntu
+sudo apt install flatpak flatpak-builder
+
+# Arch Linux
+sudo pacman -S flatpak flatpak-builder
+
+flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+```
+
+From the project directory, build and install Arch Chat for the current user:
+
+```sh
+cd ~/Documents/ArchChat
+flatpak-builder --force-clean --user --install-deps-from=flathub --install --repo=flatpak/repo flatpak/build flatpak/io.github.blueprismm.archchat.json
+```
+
+Run the app from a terminal or launch it from your desktop application menu:
+
+```sh
+flatpak run io.github.blueprismm.archchat
+```
+
+To rebuild and update the locally installed app after source changes, run the `flatpak-builder` command again.
+
+To uninstall the app:
+
+```sh
+flatpak uninstall io.github.blueprismm.archchat
+```
+
 ## Run tests
 
 ```sh
