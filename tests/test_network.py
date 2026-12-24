@@ -40,6 +40,12 @@ class ArchChatAuthHttpTests(unittest.TestCase):
         with self.assertRaises(NetworkError):
             self.client.login("auth_user", "incorrect-password")
 
+    def test_missing_session_fields_report_a_server_response_error(self):
+        with unittest.mock.patch.object(self.client, "_request", return_value={"username": "auth_user"}):
+            with self.assertRaisesRegex(NetworkError, "incomplete account response"):
+                self.client.login("auth_user", "password123")
+        self.assertIsNone(self.client.token)
+
 
 if __name__ == "__main__":
     unittest.main()

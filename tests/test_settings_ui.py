@@ -3,14 +3,29 @@ from pathlib import Path
 import tempfile
 from unittest.mock import call, patch
 
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
+from PySide6.QtGui import QKeyEvent
 
 from archchat.profile import ProfileStore
 from archchat.store import ChatStore
-from archchat.ui import AccountDialog, EmojiPicker, SettingsDialog, TenorGifDialog, _display_name, _is_owner
-from archchat.ui import MainWindow, WallpaperViewport, _style_message_box
+from archchat.network import NetworkError
+from archchat.ui import (
+    AccountDialog,
+    EmojiPicker,
+    GamesDialog,
+    MainWindow,
+    MinesweeperDialog,
+    SettingsDialog,
+    SnakeBoard,
+    TenorGifDialog,
+    WallpaperViewport,
+    _display_name,
+    _is_owner,
+    _style_message_box,
+)
 from archchat.updater import ReleaseUpdate
 
 
@@ -18,6 +33,78 @@ class SettingsUiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_games_picker_selects_a_game_and_main_window_launches_it(self):
+        picker = GamesDialog()
+        snake_button = picker.findChild(QPushButton, "snakeButton")
+        self.assertIsNotNone(snake_button)
+        snake_button.click()
+        self.assertEqual(picker.selected_game, "Snake")
+        self.assertEqual(picker.result(), QDialog.DialogCode.Accepted)
+
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            profile.save_username("north_star")
+            store = ChatStore(Path(directory) / "chat.sqlite3")
+            window = MainWindow(store, profile)
+            try:
+                with patch("archchat.ui.GamesDialog") as picker_type, patch("archchat.ui.SnakeDialog") as snake_type:
+                    picker_type.return_value.exec.return_value = QDialog.DialogCode.Accepted
+                    picker_type.return_value.selected_game = "Snake"
+                    window.open_games()
+                snake_type.assert_called_once_with(window)
+                snake_type.return_value.exec.assert_called_once_with()
+            finally:
+                window.close()
+                store.close()
+
+    def test_minesweeper_reveals_numbers_and_toggles_flags(self):
+        dialog = MinesweeperDialog()
+        try:
+            dialog.mines = {(0, 1)}
+            dialog._reveal(0, 0)
+            self.assertEqual(dialog.cells[(0, 0)].text(), "1")
+            self.assertIn((0, 0), dialog.revealed)
+
+            dialog._toggle_flag(1, 1)
+            self.assertIn((1, 1), dialog.flags)
+            self.assertEqual(dialog.mine_counter.text(), "Mines: 9")
+        finally:
+            dialog.close()
+
+    def test_snake_moves_eats_food_and_stops_at_wall(self):
+        board = SnakeBoard()
+        try:
+            board.snake = [(2, 2), (1, 2), (0, 2)]
+            board.direction = (1, 0)
+            board.food = (3, 2)
+            board._advance()
+            self.assertEqual(board.snake[0], (3, 2))
+            self.assertEqual(board.score, 1)
+            self.assertEqual(len(board.snake), 4)
+
+            board.snake = [(19, 5), (18, 5)]
+            board.direction = (1, 0)
+            board.food = (4, 4)
+            board._advance()
+            self.assertTrue(board.game_over)
+            self.assertFalse(board.timer.isActive())
+        finally:
+            board.close()
+
+    def test_snake_rejects_reverse_direction(self):
+        board = SnakeBoard()
+        try:
+            board.direction = (1, 0)
+            reverse = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier)
+            board.keyPressEvent(reverse)
+            self.assertEqual(board.direction, (1, 0))
+
+            turn = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier)
+            board.keyPressEvent(turn)
+            self.assertEqual(board.direction, (0, -1))
+        finally:
+            board.close()
 
     def test_check_updates_button_returns_update_action(self):
         dialog = SettingsDialog("dark", None)
@@ -106,7 +193,9 @@ class SettingsUiTests(unittest.TestCase):
             dialog.account_server_input.setText("http://127.0.0.1:8765")
             dialog.username_input.setText("north_star")
             dialog.password_input.setText("password123")
-            with patch("archchat.ui.ArchChatClient") as client_type:
+            with patch("archchat.ui.ArchChatClient") as client_type, patch(
+                "archchat.ui._show_message"
+            ) as show_message:
                 client_type.return_value.register.return_value = {
                     "username": "north_star",
                     "token": "session-token",
@@ -115,6 +204,41 @@ class SettingsUiTests(unittest.TestCase):
             client_type.return_value.register.assert_called_once_with("north_star", "password123")
             self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
             self.assertEqual(profile.server_url, "http://127.0.0.1:8765")
+            self.assertEqual(profile.account_token, "session-token")
+            self.assertIn("You have signed in successfully", show_message.call_args.args[2])
+
+    def test_account_dialog_explains_incorrect_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            dialog = AccountDialog(profile)
+            dialog.account_server_input.setText("http://127.0.0.1:8765")
+            dialog.username_input.setText("north_star")
+            dialog.password_input.setText("wrong-password")
+            with patch("archchat.ui.ArchChatClient") as client_type, patch(
+                "archchat.ui._show_message"
+            ) as show_message:
+                client_type.return_value.login.side_effect = NetworkError("Unknown username or incorrect password.")
+                dialog._authenticate(False)
+            self.assertIn("Unknown username or incorrect password", show_message.call_args.args[2])
+            self.assertIn("Passwords are case-sensitive", show_message.call_args.args[4])
+            self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_settings_account_sign_in_shows_success_confirmation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            dialog = SettingsDialog("dark", None, profile_store=profile)
+            dialog.account_server_input.setText("http://127.0.0.1:8765")
+            dialog.account_username_input.setText("north_star")
+            dialog.account_password_input.setText("password123")
+            with patch("archchat.ui.ArchChatClient") as client_type, patch(
+                "archchat.ui._show_message"
+            ) as show_message:
+                client_type.return_value.login.return_value = {
+                    "username": "north_star",
+                    "token": "session-token",
+                }
+                dialog._authenticate_account(False)
+            self.assertIn("You have signed in successfully", show_message.call_args.args[2])
             self.assertEqual(profile.account_token, "session-token")
 
     def test_emoji_picker_offers_multiple_emojis(self):

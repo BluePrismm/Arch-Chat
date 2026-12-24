@@ -37,7 +37,8 @@ class ArchChatClient:
             finally:
                 error.close()
             try:
-                detail = json.loads(payload.decode("utf-8")).get("error", str(error))
+                error_payload = json.loads(payload.decode("utf-8"))
+                detail = error_payload.get("error", str(error)) if isinstance(error_payload, dict) else str(error)
             except (UnicodeDecodeError, json.JSONDecodeError):
                 detail = str(error)
             raise NetworkError(detail) from error
@@ -53,14 +54,26 @@ class ArchChatClient:
     def request_verification(self, username: str, email: str) -> dict:
         return self._request("POST", "/verification/send", {"username": username, "email": email})
 
+    @staticmethod
+    def _validate_account_session(result: dict) -> str:
+        if not isinstance(result, dict):
+            raise NetworkError("The server returned an invalid account response. Check that the server is up to date.")
+        token = result.get("token")
+        username = result.get("username")
+        if not isinstance(token, str) or not token.strip() or not isinstance(username, str) or not username.strip():
+            raise NetworkError(
+                "The server returned an incomplete account response. It may be outdated or misconfigured."
+            )
+        return token
+
     def register(self, username: str, password: str, email: str = "", code: str = "") -> dict:
         result = self._request("POST", "/register", {"username": username, "password": password, "email": email, "code": code})
-        self.token = result["token"]
+        self.token = self._validate_account_session(result)
         return result
 
     def login(self, username: str, password: str) -> dict:
         result = self._request("POST", "/login", {"username": username, "password": password})
-        self.token = result["token"]
+        self.token = self._validate_account_session(result)
         return result
 
     def heartbeat(self) -> dict:

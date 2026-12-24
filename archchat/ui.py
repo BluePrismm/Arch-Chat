@@ -2,11 +2,12 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import random
 import tempfile
 import webbrowser
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, QUrlQuery
-from PySide6.QtGui import QColor, QIcon, QImageReader, QMovie, QPainter, QPainterPath, QPalette, QPixmap
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl, QUrlQuery, Signal
+from PySide6.QtGui import QColor, QIcon, QImageReader, QKeyEvent, QMovie, QPainter, QPainterPath, QPalette, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -310,6 +311,34 @@ class UsernameDialog(QDialog):
         self.accept()
 
 
+def _show_account_success(parent: QWidget, username: str, registered: bool) -> None:
+    title = "Registration successful" if registered else "Signed in successfully"
+    message = f"You have signed in successfully as @{username}."
+    if registered:
+        message = f"Your account was created. {message}"
+    _show_message(parent, title, message, QMessageBox.Icon.Information)
+
+
+def _show_account_error(parent: QWidget, error: Exception) -> None:
+    detail = str(error)
+    normalized = detail.casefold()
+    if "unknown username" in normalized or "incorrect password" in normalized:
+        guidance = "Check the username and password. Passwords are case-sensitive."
+    elif "cannot reach" in normalized:
+        guidance = "Check the server URL, your network connection, and whether the server is running."
+    elif "incomplete account response" in normalized or "invalid account response" in normalized:
+        guidance = "The server response is incompatible or incomplete. Update or reconfigure the Arch Chat server."
+    else:
+        guidance = "Correct the issue described above and try again. Server setup errors may need the server administrator."
+    _show_message(
+        parent,
+        "Account unavailable",
+        detail,
+        QMessageBox.Icon.Warning,
+        guidance,
+    )
+
+
 class AccountDialog(QDialog):
     def __init__(self, profile_store: ProfileStore, parent: QWidget | None = None):
         super().__init__(parent)
@@ -369,13 +398,14 @@ class AccountDialog(QDialog):
             client = ArchChatClient(server_url)
             result = client.register(username, password) if register else client.login(username, password)
         except (ValueError, NetworkError) as error:
-            _show_message(self, "Account unavailable", str(error), QMessageBox.Icon.Warning)
+            _show_account_error(self, error)
             return
         self.profile_store.save_username(username)
         self.profile_store.save_server_url(server_url)
         self.profile_store.save_account_token(result["token"])
         self.result_username = username
         self.result_token = result["token"]
+        _show_account_success(self, username, register)
         self.accept()
 
 
@@ -392,6 +422,7 @@ class SettingsDialog(QDialog):
         profile_store: ProfileStore | None = None,
     ):
         super().__init__(parent)
+        self.profile_store = profile_store
         self.setWindowTitle("Settings")
         self.setModal(True)
         self.setFixedWidth(430)
@@ -548,7 +579,7 @@ class SettingsDialog(QDialog):
             client = ArchChatClient(server_url)
             result = client.register(username, password) if register else client.login(username, password)
         except (ValueError, NetworkError) as error:
-            _show_message(self, "Account unavailable", str(error), QMessageBox.Icon.Warning)
+            _show_account_error(self, error)
             return
         self.profile_store.save_username(result["username"])
         self.profile_store.save_server_url(server_url)
@@ -558,6 +589,7 @@ class SettingsDialog(QDialog):
         self.account_status.setText(f"Signed in as @{result['username']}")
         self.last_message_id = 0
         self.last_call_id = 0
+        _show_account_success(self, result["username"], register)
         self.accept()
 
     @property
@@ -715,6 +747,309 @@ class GamesDialog(QDialog):
 
 # A short alias keeps the picker easy to discover for extensions and tests.
 GamePicker = GamesDialog
+
+
+class MineCellButton(QPushButton):
+    flag_requested = Signal()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            self.flag_requested.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class MinesweeperDialog(QDialog):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Minesweeper")
+        self.setModal(True)
+        self.setFixedSize(370, 450)
+        self.rows = 9
+        self.columns = 9
+        self.mine_count = 10
+        self.cells: dict[tuple[int, int], MineCellButton] = {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        header = QHBoxLayout()
+        self.status_label = QLabel("Clear every safe square")
+        self.status_label.setObjectName("dialogTitle")
+        self.mine_counter = QLabel()
+        self.mine_counter.setObjectName("dialogNote")
+        header.addWidget(self.status_label, 1)
+        header.addWidget(self.mine_counter)
+        layout.addLayout(header)
+
+        self.board_layout = QGridLayout()
+        self.board_layout.setSpacing(2)
+        for row in range(self.rows):
+            for column in range(self.columns):
+                cell = MineCellButton()
+                cell.setFixedSize(34, 34)
+                cell.setObjectName("mineCell")
+                cell.clicked.connect(lambda _checked=False, r=row, c=column: self._reveal(r, c))
+                cell.flag_requested.connect(lambda r=row, c=column: self._toggle_flag(r, c))
+                self.cells[(row, column)] = cell
+                self.board_layout.addWidget(cell, row, column)
+        layout.addLayout(self.board_layout)
+
+        actions = QHBoxLayout()
+        self.reset_button = QPushButton("New game")
+        self.reset_button.setObjectName("primaryButton")
+        self.reset_button.clicked.connect(self.reset_game)
+        actions.addStretch(1)
+        actions.addWidget(self.reset_button)
+        layout.addLayout(actions)
+        self.reset_game()
+
+    def reset_game(self) -> None:
+        positions = [(row, column) for row in range(self.rows) for column in range(self.columns)]
+        self.mines = set(random.sample(positions, self.mine_count))
+        self.revealed: set[tuple[int, int]] = set()
+        self.flags: set[tuple[int, int]] = set()
+        self.game_over = False
+        for cell in self.cells.values():
+            cell.setEnabled(True)
+            cell.setText("")
+            cell.setStyleSheet("")
+        self.status_label.setText("Clear every safe square")
+        self._update_mine_counter()
+
+    def _neighbors(self, row: int, column: int) -> list[tuple[int, int]]:
+        return [
+            (neighbor_row, neighbor_column)
+            for neighbor_row in range(max(0, row - 1), min(self.rows, row + 2))
+            for neighbor_column in range(max(0, column - 1), min(self.columns, column + 2))
+            if (neighbor_row, neighbor_column) != (row, column)
+        ]
+
+    def _update_mine_counter(self) -> None:
+        self.mine_counter.setText(f"Mines: {self.mine_count - len(self.flags)}")
+
+    def _toggle_flag(self, row: int, column: int) -> None:
+        position = (row, column)
+        if self.game_over or position in self.revealed:
+            return
+        if position in self.flags:
+            self.flags.remove(position)
+            self.cells[position].setText("")
+        else:
+            self.flags.add(position)
+            self.cells[position].setText("⚑")
+        self._update_mine_counter()
+
+    def _reveal(self, row: int, column: int) -> None:
+        position = (row, column)
+        if self.game_over or position in self.revealed or position in self.flags:
+            return
+        if not self.revealed and position in self.mines:
+            replacement = next(
+                candidate for candidate in self.cells if candidate not in self.mines and candidate != position
+            )
+            self.mines.remove(position)
+            self.mines.add(replacement)
+        if position in self.mines:
+            self.game_over = True
+            for mine in self.mines:
+                self.cells[mine].setText("✹")
+                self.cells[mine].setStyleSheet("background: #9c3d3d; color: white;")
+            self.status_label.setText("Mine hit. Start a new game to try again.")
+            for cell in self.cells.values():
+                cell.setEnabled(False)
+            return
+
+        self.revealed.add(position)
+        adjacent_mines = sum(neighbor in self.mines for neighbor in self._neighbors(row, column))
+        cell = self.cells[position]
+        cell.setEnabled(False)
+        cell.setText(str(adjacent_mines) if adjacent_mines else "")
+        cell.setStyleSheet("background: #26343b; color: #43b8a2; font-weight: bold;")
+        if adjacent_mines == 0:
+            for neighbor in self._neighbors(row, column):
+                self._reveal(*neighbor)
+        if len(self.revealed) == self.rows * self.columns - self.mine_count:
+            self.game_over = True
+            self.status_label.setText("Board cleared. You win!")
+            for button in self.cells.values():
+                button.setEnabled(False)
+
+
+class SnakeBoard(QWidget):
+    score_changed = Signal(int)
+    game_ended = Signal()
+    CELL_SIZE = 20
+    GRID_SIZE = 20
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedSize(self.CELL_SIZE * self.GRID_SIZE, self.CELL_SIZE * self.GRID_SIZE)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.timer = QTimer(self)
+        self.timer.setInterval(125)
+        self.timer.timeout.connect(self._advance)
+        self.reset_game()
+
+    def reset_game(self) -> None:
+        self.timer.stop()
+        middle = self.GRID_SIZE // 2
+        self.snake = [(middle, middle), (middle - 1, middle), (middle - 2, middle)]
+        self.direction = (1, 0)
+        self.score = 0
+        self.game_over = False
+        self.food = self._new_food()
+        self.score_changed.emit(self.score)
+        self.update()
+
+    def start_game(self) -> None:
+        if not self.game_over:
+            self.timer.start()
+            self.setFocus()
+
+    def pause_game(self) -> None:
+        self.timer.stop()
+
+    def _new_food(self) -> tuple[int, int]:
+        available = [
+            (column, row)
+            for row in range(self.GRID_SIZE)
+            for column in range(self.GRID_SIZE)
+            if (column, row) not in self.snake
+        ]
+        if not available:
+            self.game_over = True
+            self.timer.stop()
+            self.game_ended.emit()
+            return (-1, -1)
+        return random.choice(available)
+
+    def _advance(self) -> None:
+        if self.game_over:
+            return
+        head_column, head_row = self.snake[0]
+        next_head = (head_column + self.direction[0], head_row + self.direction[1])
+        eating = next_head == self.food
+        body = self.snake if eating else self.snake[:-1]
+        if (
+            not 0 <= next_head[0] < self.GRID_SIZE
+            or not 0 <= next_head[1] < self.GRID_SIZE
+            or next_head in body
+        ):
+            self.game_over = True
+            self.timer.stop()
+            self.game_ended.emit()
+            return
+        self.snake.insert(0, next_head)
+        if eating:
+            self.score += 1
+            self.score_changed.emit(self.score)
+            self.food = self._new_food()
+        else:
+            self.snake.pop()
+        self.update()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        directions = {
+            Qt.Key.Key_Up: (0, -1),
+            Qt.Key.Key_W: (0, -1),
+            Qt.Key.Key_Down: (0, 1),
+            Qt.Key.Key_S: (0, 1),
+            Qt.Key.Key_Left: (-1, 0),
+            Qt.Key.Key_A: (-1, 0),
+            Qt.Key.Key_Right: (1, 0),
+            Qt.Key.Key_D: (1, 0),
+        }
+        next_direction = directions.get(event.key())
+        if next_direction and next_direction != (-self.direction[0], -self.direction[1]):
+            self.direction = next_direction
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#101820"))
+        painter.setPen(QColor("#23313a"))
+        for grid_line in range(self.GRID_SIZE + 1):
+            offset = grid_line * self.CELL_SIZE
+            painter.drawLine(offset, 0, offset, self.height())
+            painter.drawLine(0, offset, self.width(), offset)
+        food_rect = self._cell_rect(self.food)
+        if not food_rect.isNull():
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#f06b58"))
+            painter.drawEllipse(food_rect.adjusted(3, 3, -3, -3))
+        for index, position in enumerate(self.snake):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#8dd45b" if index == 0 else "#36a885"))
+            painter.drawRoundedRect(self._cell_rect(position).adjusted(1, 1, -1, -1), 4, 4)
+
+    def _cell_rect(self, position: tuple[int, int]):
+        return QRect(position[0] * self.CELL_SIZE, position[1] * self.CELL_SIZE, self.CELL_SIZE, self.CELL_SIZE)
+
+
+class SnakeDialog(QDialog):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Snake")
+        self.setModal(True)
+        self.setFixedSize(450, 550)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        header = QHBoxLayout()
+        title = QLabel("Snake")
+        title.setObjectName("dialogTitle")
+        self.score_label = QLabel("Score: 0")
+        self.score_label.setObjectName("dialogNote")
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(self.score_label)
+        layout.addLayout(header)
+        self.status_label = QLabel("Use arrow keys or WASD to steer")
+        self.status_label.setObjectName("dialogNote")
+        layout.addWidget(self.status_label)
+
+        self.board = SnakeBoard(self)
+        self.board.score_changed.connect(lambda score: self.score_label.setText(f"Score: {score}"))
+        self.board.game_ended.connect(lambda: self.status_label.setText("Game over. Start a new game to play again."))
+        layout.addWidget(self.board, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        actions = QHBoxLayout()
+        self.start_button = QPushButton("Start")
+        self.start_button.setObjectName("primaryButton")
+        self.start_button.clicked.connect(self._start_or_resume)
+        pause_button = QPushButton("Pause")
+        pause_button.setObjectName("secondaryButton")
+        pause_button.clicked.connect(self._pause)
+        reset_button = QPushButton("New game")
+        reset_button.setObjectName("secondaryButton")
+        reset_button.clicked.connect(self._new_game)
+        actions.addStretch(1)
+        actions.addWidget(self.start_button)
+        actions.addWidget(pause_button)
+        actions.addWidget(reset_button)
+        layout.addLayout(actions)
+
+    def _start_or_resume(self) -> None:
+        if self.board.game_over:
+            self._new_game()
+            return
+        self.board.start_game()
+        self.status_label.setText("Use arrow keys or WASD to steer")
+
+    def _pause(self) -> None:
+        self.board.pause_game()
+        if not self.board.game_over:
+            self.status_label.setText("Paused")
+
+    def _new_game(self) -> None:
+        self.board.reset_game()
+        self.status_label.setText("Use arrow keys or WASD to steer")
+        self.board.start_game()
 
 
 class TenorGifDialog(QDialog):
@@ -1385,7 +1720,14 @@ class MainWindow(QMainWindow):
 
     def open_games(self) -> None:
         dialog = GamesDialog(self)
-        dialog.exec()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        game_dialog = {
+            "Minesweeper": MinesweeperDialog,
+            "Snake": SnakeDialog,
+        }.get(dialog.selected_game)
+        if game_dialog:
+            game_dialog(self).exec()
 
     def open_gif_picker(self) -> None:
         conversation = self.selected_conversation()
