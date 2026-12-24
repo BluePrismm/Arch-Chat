@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QVBoxLayout,
     QWidget,
+    QMenu,
 )
 
 from archchat.network import ArchChatClient, NetworkError
@@ -783,6 +784,70 @@ class TenorGifDialog(QDialog):
             reply.deleteLater()
 
 
+class FriendSelectionDialog(QDialog):
+    def __init__(self, title: str, friends: list[str], group_mode: bool = False, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setFixedWidth(390)
+        self.group_mode = group_mode
+        self.selected_friends: list[str] = []
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 21, 24, 22)
+        layout.setSpacing(12)
+
+        heading = QLabel(title)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+
+        if group_mode:
+            name_label = QLabel("Group name")
+            name_label.setObjectName("fieldLabel")
+            layout.addWidget(name_label)
+            self.group_name = QLineEdit()
+            self.group_name.setPlaceholderText("Friends group")
+            self.group_name.setMaxLength(40)
+            layout.addWidget(self.group_name)
+        else:
+            self.group_name = None
+
+        layout.addWidget(QLabel("Select friends"))
+        self.friend_list = QListWidget()
+        self.friend_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
+        for friend in friends:
+            item = QListWidgetItem(friend)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.friend_list.addItem(item)
+        layout.addWidget(self.friend_list, 1)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.reject)
+        confirm = QPushButton("Create group" if group_mode else "Remove selected")
+        confirm.setObjectName("primaryButton")
+        confirm.clicked.connect(self._accept_selection)
+        buttons.addWidget(cancel)
+        buttons.addWidget(confirm)
+        layout.addLayout(buttons)
+
+    def _accept_selection(self) -> None:
+        self.selected_friends = [
+            self.friend_list.item(index).text()
+            for index in range(self.friend_list.count())
+            if self.friend_list.item(index).checkState() == Qt.CheckState.Checked
+        ]
+        if self.group_mode and len(self.selected_friends) < 2:
+            _show_message(self, "Not enough friends", "Select at least two friends.", QMessageBox.Icon.Warning)
+            return
+        if not self.group_mode and not self.selected_friends:
+            _show_message(self, "No friends selected", "Select at least one friend to remove.", QMessageBox.Icon.Warning)
+            return
+        self.accept()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store: ChatStore, profile_store: ProfileStore, update_repository: str | None = None):
         super().__init__()
@@ -898,6 +963,18 @@ class MainWindow(QMainWindow):
         new_button.setAccessibleName("Add friend")
         new_button.clicked.connect(self.add_friend)
         title_row.addWidget(new_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        group_button = QPushButton("Group")
+        group_button.setObjectName("secondaryButton")
+        group_button.setToolTip("Create a group chat from selected friends")
+        group_button.clicked.connect(self.create_group)
+        title_row.addWidget(group_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        remove_button = QPushButton("Remove")
+        remove_button.setObjectName("secondaryButton")
+        remove_button.setToolTip("Remove selected friends")
+        remove_button.clicked.connect(self.remove_friends)
+        title_row.addWidget(remove_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(title_row)
         layout.addSpacing(12)
 
@@ -927,6 +1004,8 @@ class MainWindow(QMainWindow):
         self.conversation_list.setSpacing(2)
         self.conversation_list.setFrameShape(QFrame.Shape.NoFrame)
         self.conversation_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.conversation_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.conversation_list.customContextMenuRequested.connect(self.show_conversation_menu)
         layout.addWidget(self.conversation_list, 1)
 
         footer = QLabel(f"●  LOCAL ARCHIVE   ·   v{__version__}")
@@ -1062,6 +1141,7 @@ class MainWindow(QMainWindow):
             item.setSizeHint(ConversationRow(conversation, self.selected_id == conversation.id).sizeHint())
             row = ConversationRow(conversation, self.selected_id == conversation.id)
             row.clicked.connect(lambda _checked=False, identity=conversation.id: self.select_conversation(identity))
+            item.setData(Qt.ItemDataRole.UserRole, conversation.id)
             self.conversation_list.setItemWidget(item, row)
 
         if not visible:
@@ -1258,12 +1338,70 @@ class MainWindow(QMainWindow):
             return
         self.store.send_message(conversation.id, text)
         if self.network:
+            members = self.store.list_group_members(conversation.id)
+            recipients = members or [conversation.handle.lstrip("@")]
             try:
-                self.network.send(conversation.handle.lstrip("@"), text)
+                for recipient in recipients:
+                    self.network.send(recipient, text)
             except NetworkError as error:
                 _show_message(self, "Message not delivered online", str(error), QMessageBox.Icon.Warning)
         self.message_input.clear()
         self.refresh()
+
+    def create_group(self) -> None:
+        friends = self.store.list_friends()
+        if len(friends) < 2:
+            _show_message(self, "Need more friends", "Add at least two friends before creating a group.", QMessageBox.Icon.Warning)
+            return
+        dialog = FriendSelectionDialog("Create group chat", friends, group_mode=True, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        group_name = dialog.group_name.text().strip() if dialog.group_name else ""
+        try:
+            conversation_id = self.store.create_group(group_name, dialog.selected_friends)
+        except ValueError as error:
+            _show_message(self, "Could not create group", str(error), QMessageBox.Icon.Warning)
+            return
+        self.selected_id = conversation_id
+        self.active_filter = "all"
+        self.refresh()
+
+    def remove_friends(self) -> None:
+        friends = self.store.list_friends()
+        if not friends:
+            _show_message(self, "No friends", "There are no friends to remove.", QMessageBox.Icon.Information)
+            return
+        dialog = FriendSelectionDialog("Remove friends", friends, group_mode=False, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        for friend in dialog.selected_friends:
+            self.store.remove_friend(friend)
+        self.selected_id = None
+        self.refresh()
+
+    def show_conversation_menu(self, position) -> None:
+        item = self.conversation_list.itemAt(position)
+        if item is None:
+            return
+        conversation_id = item.data(Qt.ItemDataRole.UserRole)
+        conversation = next((value for value in self.conversations if value.id == conversation_id), None)
+        if not conversation:
+            return
+        menu = QMenu(self)
+        remove_conversation = menu.addAction("Remove conversation")
+        action = menu.exec(self.conversation_list.mapToGlobal(position))
+        if action == remove_conversation:
+            box = QMessageBox.question(
+                self,
+                "Remove conversation",
+                f"Remove the conversation with {conversation.name}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if box == QMessageBox.StandardButton.Yes:
+                self.store.remove_conversation(conversation_id)
+                if self.selected_id == conversation_id:
+                    self.selected_id = None
+                self.refresh()
 
     def add_friend(self) -> None:
         dialog = UsernameDialog(

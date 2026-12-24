@@ -89,6 +89,20 @@ class ChatStoreTests(unittest.TestCase):
         river = next(item for item in self.store.list_conversations() if item.id == friend_id)
         self.assertEqual(river.messages, [])
 
+    def test_create_group_and_remove_friend(self):
+        self.store.add_friend("river")
+        self.store.add_friend("mara")
+        group_id = self.store.create_group("Road trip", ["river", "mara"])
+        self.assertEqual(set(self.store.list_group_members(group_id)), {"river", "mara"})
+        self.store.remove_friend("river")
+        self.assertEqual(self.store.list_friends(), ["mara"])
+        self.assertEqual(self.store.list_group_members(group_id), [])
+
+    def test_remove_conversation(self):
+        conversation_id = self.store.add_friend("river")
+        self.store.remove_conversation(conversation_id)
+        self.assertNotIn(conversation_id, [item.id for item in self.store.list_conversations()])
+
 
 if __name__ == "__main__":
     unittest.main()

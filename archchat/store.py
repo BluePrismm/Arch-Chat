@@ -78,6 +78,12 @@ class ChatStore:
                     username_key TEXT PRIMARY KEY,
                     added_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS group_members (
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    username TEXT NOT NULL,
+                    username_key TEXT NOT NULL,
+                    PRIMARY KEY (conversation_id, username_key)
+                );
                 """
             )
 
@@ -241,6 +247,81 @@ class ChatStore:
                 (actual_time, conversation_id),
             )
         return conversation_id
+
+    def create_group(self, name: str, usernames: list[str]) -> str:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Enter a group name.")
+        clean_members = []
+        seen = set()
+        for username in usernames:
+            clean_username = normalize_username(username)
+            username_key = clean_username.casefold()
+            if username_key not in seen:
+                clean_members.append((clean_username, username_key))
+                seen.add(username_key)
+        if len(clean_members) < 2:
+            raise ValueError("Select at least two friends for a group.")
+
+        conversation_id = str(uuid4())
+        handle = ", ".join(f"@{username}" for username, _ in clean_members)
+        initials = "".join(part[0] for part in clean_name.split()[:2]).upper() or "G"
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO conversations VALUES (?, ?, ?, ?, ?, ?, 0)",
+                (conversation_id, clean_name, handle, initials, "#5865f2", _timestamp()),
+            )
+            self.connection.executemany(
+                "INSERT INTO group_members VALUES (?, ?, ?)",
+                [(conversation_id, username, username_key) for username, username_key in clean_members],
+            )
+        return conversation_id
+
+    def list_group_members(self, conversation_id: str) -> list[str]:
+        rows = self.connection.execute(
+            "SELECT username FROM group_members WHERE conversation_id = ? ORDER BY username_key",
+            (conversation_id,),
+        ).fetchall()
+        return [row["username"] for row in rows]
+
+    def remove_friend(self, username: str) -> None:
+        clean_username = normalize_username(username)
+        username_key = clean_username.casefold()
+        handle = f"@{clean_username}".casefold()
+        with self.connection:
+            self.connection.execute("DELETE FROM friends WHERE username_key = ?", (username_key,))
+            direct = self.connection.execute(
+                "SELECT id FROM conversations WHERE lower(handle) = ?", (handle,)
+            ).fetchall()
+            for row in direct:
+                self.connection.execute("DELETE FROM conversations WHERE id = ?", (row["id"],))
+            affected_groups = self.connection.execute(
+                "SELECT DISTINCT conversation_id FROM group_members WHERE username_key = ?",
+                (username_key,),
+            ).fetchall()
+            self.connection.execute(
+                "DELETE FROM group_members WHERE username_key = ?", (username_key,)
+            )
+            for row in affected_groups:
+                remaining = self.connection.execute(
+                    "SELECT COUNT(*) AS count FROM group_members WHERE conversation_id = ?",
+                    (row["conversation_id"],),
+                ).fetchone()["count"]
+                if remaining < 2:
+                    self.connection.execute(
+                        "DELETE FROM conversations WHERE id = ?", (row["conversation_id"],)
+                    )
+            empty_groups = self.connection.execute(
+                "SELECT conversations.id FROM conversations "
+                "LEFT JOIN group_members ON group_members.conversation_id = conversations.id "
+                "WHERE group_members.conversation_id IS NULL"
+            ).fetchall()
+            for row in empty_groups:
+                self.connection.execute("DELETE FROM conversations WHERE id = ?", (row["id"],))
+
+    def remove_conversation(self, conversation_id: str) -> None:
+        with self.connection:
+            self.connection.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
 
     def close(self) -> None:
         self.connection.close()

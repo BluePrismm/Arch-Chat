@@ -113,6 +113,8 @@ Open the gear icon to check for updates, switch between dark and light themes, c
 
 Use the composer emoji button to insert emoji, the **GIF** button to search Tenor, or the sticker button to send a PNG image. Tenor requires an API key; enter one in the GIF search dialog or set `TENOR_API_KEY`. Entered keys are saved in the local profile. Stickers and selected GIFs are stored with the local chat archive; this prototype does not deliver messages or media to other devices.
 
+Use the **Remove** button to select friends and remove them, or use **Group** to select at least two friends and create a local group chat. Right-click a conversation to remove that conversation.
+
 ## Automatic updates
 
 The app checks `BluePrismm/Arch-Chat` GitHub Releases at startup and once per hour when no newer stable release is available or you choose **Remind me in an hour**. A different repository can override this by creating `update-source.json` in the app data directory (normally `~/.local/share/ArchChat/`):
