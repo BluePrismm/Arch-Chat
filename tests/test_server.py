@@ -37,6 +37,22 @@ class ArchChatServerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incorrect password"):
             self.chat.login("login_user", "wrong-password")
 
+    def test_change_username_updates_relationships_and_reserves_old_name(self):
+        alice = self.chat.register("alice", "password123")
+        self.chat.register("bob", "password456")
+        self.chat.friend_request("alice", "bob")
+        self.chat.friend_decision("bob", "alice", True)
+        self.chat.send_message("alice", "bob", "before rename")
+
+        changed = self.chat.change_username("alice", "alice_new")
+
+        self.assertEqual(changed["username"], "alice_new")
+        self.assertEqual(self.chat.authenticate(f"Bearer {alice['token']}"), "alice_new")
+        self.assertEqual(self.chat.friends("alice_new")["friends"][0]["username"], "bob")
+        self.assertEqual(self.chat.poll("bob", 0)["messages"][0]["sender_name"], "alice_new")
+        with self.assertRaisesRegex(ValueError, "already been used"):
+            self.chat.register("alice", "anotherpassword")
+
     def test_verified_registration_accepts_email_code(self):
         sent_codes = []
         verified_server = ArchChatServer(

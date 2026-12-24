@@ -4,7 +4,7 @@ import tempfile
 from unittest.mock import call, patch
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPalette
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 from PySide6.QtGui import QKeyEvent
@@ -261,6 +261,50 @@ class SettingsUiTests(unittest.TestCase):
         self.assertIsNotNone(dialog.findChild(QPushButton, "removeBackgroundButton"))
         self.assertEqual(dialog.background_status.text(), "Default")
 
+    def test_profile_picture_controls_require_sign_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            signed_out = SettingsDialog("dark", None, profile_store=profile)
+            choose = next(button for button in signed_out.findChildren(QPushButton) if button.text() == "Choose PNG…")
+            remove = next(button for button in signed_out.findChildren(QPushButton) if button.text() == "Remove picture")
+            self.assertFalse(choose.isEnabled())
+            self.assertFalse(remove.isEnabled())
+
+            with patch("archchat.ui._show_message") as show_message:
+                signed_out.choose_avatar()
+                signed_out.remove_avatar()
+            self.assertEqual(show_message.call_count, 2)
+            self.assertIsNone(signed_out.avatar_source)
+
+            profile.save_account_token("active-session")
+            signed_in = SettingsDialog("dark", None, profile_store=profile)
+            choose = next(button for button in signed_in.findChildren(QPushButton) if button.text() == "Choose PNG…")
+            remove = next(button for button in signed_in.findChildren(QPushButton) if button.text() == "Remove picture")
+            self.assertTrue(choose.isEnabled())
+            self.assertTrue(remove.isEnabled())
+            self.assertTrue(any(button.text() == "Change username" for button in signed_in.findChildren(QPushButton)))
+            signed_out.close()
+            signed_in.close()
+
+    def test_username_change_saves_to_authenticated_account(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = ProfileStore(Path(directory) / "profile.json")
+            profile.save_username("old_name")
+            profile.save_server_url("http://127.0.0.1:8765")
+            profile.save_account_token("active-session")
+            dialog = SettingsDialog("dark", None, profile_store=profile)
+            dialog.account_username_input.setText("new_name")
+            with patch("archchat.ui.ArchChatClient") as client_type, patch(
+                "archchat.ui._show_message"
+            ):
+                client_type.return_value.change_username.return_value = {"username": "new_name"}
+                dialog._change_account_username()
+            client_type.assert_called_once_with("http://127.0.0.1:8765", "active-session")
+            client_type.return_value.change_username.assert_called_once_with("new_name")
+            self.assertEqual(profile.username, "new_name")
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            dialog.close()
+
     def test_message_box_text_colors_follow_theme(self):
         for theme, expected in (("dark", "#ffffff"), ("light", "#000000")):
             with self.subTest(theme=theme):
@@ -270,6 +314,24 @@ class SettingsUiTests(unittest.TestCase):
                 label = box.findChild(QLabel, "qt_msgbox_label")
                 self.assertIsNotNone(label)
                 self.assertEqual(label.palette().color(label.foregroundRole()).name(), expected)
+
+    def test_main_window_applies_saved_theme_on_startup(self):
+        for theme, expected_base in (("dark", "#111820"), ("light", "#ffffff")):
+            with self.subTest(theme=theme), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                profile = ProfileStore(root / "profile.json")
+                profile.save_theme(theme)
+                store = ChatStore(root / "chat.sqlite3")
+                window = MainWindow(store, profile)
+                try:
+                    self.assertIn("QListWidget", window.styleSheet())
+                    self.assertEqual(
+                        self.app.palette().color(QPalette.ColorRole.Base).name(),
+                        expected_base,
+                    )
+                finally:
+                    window.close()
+                    store.close()
 
     def test_theme_marks_are_transparent_and_valid(self):
         assets = Path(__file__).parents[1] / "archchat" / "assets"

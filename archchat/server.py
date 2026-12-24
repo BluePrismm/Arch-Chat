@@ -95,6 +95,10 @@ class ArchChatServer:
                     expires_at TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS reserved_usernames (
+                    username_key TEXT PRIMARY KEY,
+                    username TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS call_signals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     call_id TEXT NOT NULL,
@@ -114,6 +118,9 @@ class ArchChatServer:
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+            connection.execute(
+                "INSERT OR IGNORE INTO reserved_usernames (username_key, username) SELECT username_key, username FROM users"
+            )
 
     @staticmethod
     def _hash_password(password: str, salt: str) -> str:
@@ -155,8 +162,8 @@ class ArchChatServer:
         clean_email = self.normalize_email(email)
         email_key = clean_email
         with self._lock, self._connect() as connection:
-            if connection.execute("SELECT 1 FROM users WHERE username_key = ?", (key,)).fetchone():
-                raise ValueError("That username is already registered.")
+            if connection.execute("SELECT 1 FROM reserved_usernames WHERE username_key = ?", (key,)).fetchone():
+                raise ValueError("That username has already been used.")
             if connection.execute("SELECT 1 FROM users WHERE email_key = ?", (email_key,)).fetchone():
                 raise ValueError("That email is already registered.")
         code = f"{secrets.randbelow(1_000_000):06d}"
@@ -178,8 +185,8 @@ class ArchChatServer:
         key = clean.casefold()
         if not email.strip() and not code.strip():
             with self._lock, self._connect() as connection:
-                if connection.execute("SELECT 1 FROM users WHERE username_key = ?", (key,)).fetchone():
-                    raise ValueError("That username is already registered.")
+                if connection.execute("SELECT 1 FROM reserved_usernames WHERE username_key = ?", (key,)).fetchone():
+                    raise ValueError("That username has already been used.")
                 salt = secrets.token_hex(16)
                 password_hash = self._hash_password(password, salt)
                 now = utc_now()
@@ -187,6 +194,7 @@ class ArchChatServer:
                     "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (clean, key, password_hash, salt, now, now, "", "", now),
                 )
+                connection.execute("INSERT INTO reserved_usernames VALUES (?, ?)", (key, clean))
             return self._create_session(key)
         clean_email = self.normalize_email(email)
         email_key = clean_email
@@ -213,8 +221,8 @@ class ArchChatServer:
                     (key,),
                 )
                 raise ValueError("Invalid verification code.")
-            if connection.execute("SELECT 1 FROM users WHERE username_key = ?", (key,)).fetchone():
-                raise ValueError("That username is already registered.")
+            if connection.execute("SELECT 1 FROM reserved_usernames WHERE username_key = ?", (key,)).fetchone():
+                raise ValueError("That username has already been used.")
             if connection.execute("SELECT 1 FROM users WHERE email_key = ?", (email_key,)).fetchone():
                 raise ValueError("That email is already registered.")
             salt = secrets.token_hex(16)
@@ -224,6 +232,7 @@ class ArchChatServer:
                 "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (clean, key, password_hash, salt, now, now, clean_email, email_key, now),
             )
+            connection.execute("INSERT INTO reserved_usernames VALUES (?, ?)", (key, clean))
             connection.execute("DELETE FROM pending_verifications WHERE username_key = ?", (key,))
         return self._create_session(key)
 
@@ -238,6 +247,50 @@ class ArchChatServer:
         if not actual:
             raise ValueError("Unknown username or incorrect password.")
         return self._create_session(key)
+
+    def change_username(self, username_key: str, new_username: str):
+        clean = normalize_username(new_username)
+        new_key = clean.casefold()
+        with self._lock:
+            with self._connect() as connection:
+                current = connection.execute(
+                    "SELECT 1 FROM users WHERE username_key = ?",
+                    (username_key,),
+                ).fetchone()
+                if not current:
+                    raise PermissionError("Sign in required.")
+                if new_key != username_key:
+                    if connection.execute(
+                        "SELECT 1 FROM reserved_usernames WHERE username_key = ?",
+                        (new_key,),
+                    ).fetchone():
+                        raise ValueError("That username has already been used.")
+                    connection.execute("INSERT INTO reserved_usernames VALUES (?, ?)", (new_key, clean))
+                    connection.execute(
+                        "UPDATE users SET username = ?, username_key = ? WHERE username_key = ?",
+                        (clean, new_key, username_key),
+                    )
+                    for table, columns in (
+                        ("friendships", ("requester_key", "recipient_key")),
+                        ("messages", ("sender_key", "recipient_key")),
+                        ("call_signals", ("sender_key", "recipient_key")),
+                    ):
+                        for column in columns:
+                            connection.execute(
+                                f"UPDATE {table} SET {column} = ? WHERE {column} = ?",
+                                (new_key, username_key),
+                            )
+                else:
+                    connection.execute(
+                        "UPDATE users SET username = ? WHERE username_key = ?",
+                        (clean, username_key),
+                    )
+            if new_key != username_key:
+                self._tokens = {
+                    token: new_key if token_username == username_key else token_username
+                    for token, token_username in self._tokens.items()
+                }
+        return {"username": clean}
 
     def _create_session(self, username_key: str):
         token = secrets.token_urlsafe(32)
@@ -519,6 +572,8 @@ class ArchChatHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/login":
                 result = self.server.chat.login(data.get("username", ""), data.get("password", ""))
+            elif path == "/account/username":
+                result = self.server.chat.change_username(self._actor(), data.get("username", ""))
             elif path == "/logout":
                 result = self.server.chat.logout(self.headers.get("Authorization"))
             elif path == "/heartbeat":

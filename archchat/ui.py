@@ -43,31 +43,81 @@ from archchat import __version__
 
 
 APP_STYLE_DARK = """
-* { color: #ffffff; }
-QMainWindow, QWidget#chatPanel { background: #0e1117; color: #ffffff; }
+* { color: #f1f4f6; }
+QMainWindow, QDialog, QMessageBox { background: #0e1117; color: #f1f4f6; }
+QWidget#chatPanel { background: #0e1117; color: #f1f4f6; }
 QWidget#rail { background: #090c11; }
 QWidget#inbox { background: #141920; }
 QWidget#chatHeader { background: #11161d; }
-QLabel#chatName { color: #ffffff; }
-QLabel#chatHandle { color: #ffffff; }
-QLineEdit { background: #0f141b; color: #ffffff; border: 1px solid #303c49; }
-QPushButton#primaryButton { background: #153a40; color: #ffffff; }
-QPushButton#secondaryButton { background: #1d252e; color: #ffffff; }
-QDialog, QMessageBox { background: #151b23; color: #ffffff; }
+QLabel#chatName, QLabel#chatHandle { color: #f1f4f6; }
+QLineEdit, QListWidget, QAbstractItemView {
+    background: #111820;
+    color: #f1f4f6;
+    border: 1px solid #303c49;
+    selection-background-color: #185b53;
+    selection-color: #ffffff;
+}
+QLineEdit { padding: 6px 8px; border-radius: 4px; }
+QLineEdit:focus { border-color: #35a997; }
+QListWidget { outline: none; }
+QListWidget::item { padding: 5px; }
+QListWidget::item:selected, QAbstractItemView::item:selected { background: #185b53; color: #ffffff; }
+QScrollArea { background: transparent; border: none; }
+QPushButton {
+    background: #1d252e;
+    color: #f1f4f6;
+    border: 1px solid #303c49;
+    border-radius: 4px;
+    padding: 5px 9px;
+}
+QPushButton:hover { background: #293640; border-color: #50616d; }
+QPushButton:pressed { background: #34434e; }
+QPushButton:disabled { background: #171d23; color: #78838d; border-color: #252e36; }
+QPushButton#primaryButton { background: #176f65; color: #ffffff; border-color: #238a7d; }
+QPushButton#primaryButton:hover { background: #1d8276; }
+QPushButton#secondaryButton { background: #1d252e; color: #f1f4f6; }
+QPushButton#conversationRow { background: transparent; border: none; text-align: left; }
+QPushButton#activeFilter { background: #185b53; border-color: #287c70; }
+QPushButton#filterButton, QPushButton#toolButton { background: transparent; border-color: transparent; }
+QPushButton#newButton, QPushButton#sendButton { background: #176f65; color: #ffffff; border-color: #238a7d; }
+QMenu { background: #171f27; color: #f1f4f6; border: 1px solid #34424d; }
+QMenu::item { padding: 6px 24px; }
+QMenu::item:selected { background: #185b53; color: #ffffff; }
+QRadioButton { background: transparent; spacing: 8px; }
+QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid #65727d; border-radius: 7px; background: #111820; }
+QRadioButton::indicator:checked { background: #35a997; border-color: #35a997; }
+QProgressBar { background: #111820; color: #f1f4f6; border: 1px solid #34424d; border-radius: 4px; }
+QProgressBar::chunk { background: #35a997; }
+QScrollBar:vertical { width: 12px; background: #111820; }
+QScrollBar::handle:vertical { min-height: 24px; background: #34424d; border-radius: 5px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QToolTip { background: #202a33; color: #f1f4f6; border: 1px solid #50616d; padding: 4px; }
 """
 
 APP_STYLE_LIGHT = """
 * { color: #000000; }
-QMainWindow, QWidget#chatPanel { background: #f3f6fb; color: #000000; }
+QMainWindow, QDialog, QMessageBox { background: #f3f6fb; color: #000000; }
+QWidget#chatPanel { background: #f3f6fb; color: #000000; }
 QWidget#rail { background: #e8eef5; }
 QWidget#inbox { background: #eaf0f6; }
 QWidget#chatHeader { background: #ffffff; }
 QLabel#chatName { color: #000000; }
 QLabel#chatHandle { color: #000000; }
-QLineEdit { background: #fbfcfe; color: #000000; border: 1px solid #c7d1dc; }
+QLineEdit, QListWidget, QAbstractItemView { background: #ffffff; color: #000000; border: 1px solid #c7d1dc; selection-background-color: #b8e3d8; selection-color: #000000; }
+QLineEdit { padding: 6px 8px; border-radius: 4px; }
+QScrollArea { background: transparent; border: none; }
+QPushButton { background: #e8eef5; color: #000000; border: 1px solid #c7d1dc; border-radius: 4px; padding: 5px 9px; }
+QPushButton:hover { background: #dce5ee; }
+QPushButton:disabled { background: #f0f2f4; color: #828b93; }
 QPushButton#primaryButton { background: #1793d1; color: #000000; }
-QPushButton#secondaryButton { background: #eeeeee; color: #000000; }
-QDialog, QMessageBox { background: #dddddd; color: #000000; }
+QPushButton#secondaryButton { background: #e8eef5; color: #000000; }
+QPushButton#conversationRow { background: transparent; border: none; text-align: left; }
+QMenu { background: #ffffff; color: #000000; border: 1px solid #c7d1dc; }
+QMenu::item { padding: 6px 24px; }
+QMenu::item:selected { background: #b8e3d8; color: #000000; }
+QRadioButton { background: transparent; spacing: 8px; }
+QProgressBar { background: #ffffff; color: #000000; border: 1px solid #c7d1dc; border-radius: 4px; }
+QProgressBar::chunk { background: #1793d1; }
 """
 
 
@@ -423,6 +473,9 @@ class SettingsDialog(QDialog):
     ):
         super().__init__(parent)
         self.profile_store = profile_store
+        self.is_authenticated = bool(profile_store and profile_store.account_token)
+        self.account_username = profile_store.username or "" if profile_store else ""
+        self.account_token = profile_store.account_token or "" if profile_store else ""
         self.setWindowTitle("Settings")
         self.setModal(True)
         self.setFixedWidth(430)
@@ -452,6 +505,7 @@ class SettingsDialog(QDialog):
             layout.addWidget(self.account_status)
             self.account_server_input = QLineEdit(profile_store.server_url or "http://127.0.0.1:8765")
             self.account_username_input = QLineEdit(profile_store.username or "")
+            self.account_username_input.setPlaceholderText("Choose a username when registering")
             self.account_password_input = QLineEdit()
             self.account_password_input.setEchoMode(QLineEdit.EchoMode.Password)
             self.account_password_input.setPlaceholderText("At least 8 characters")
@@ -470,6 +524,11 @@ class SettingsDialog(QDialog):
             sign_out.clicked.connect(lambda: self.done(self.SIGN_OUT))
             account_buttons.addWidget(sign_in)
             account_buttons.addWidget(register)
+            if self.is_authenticated:
+                change_username = QPushButton("Change username")
+                change_username.setObjectName("secondaryButton")
+                change_username.clicked.connect(self._change_account_username)
+                account_buttons.addWidget(change_username)
             account_buttons.addWidget(sign_out)
             layout.addLayout(account_buttons)
 
@@ -508,6 +567,11 @@ class SettingsDialog(QDialog):
         remove_button = QPushButton("Remove picture")
         remove_button.setObjectName("secondaryButton")
         remove_button.clicked.connect(self.remove_avatar)
+        choose_button.setEnabled(self.is_authenticated)
+        remove_button.setEnabled(self.is_authenticated)
+        if not self.is_authenticated:
+            choose_button.setToolTip("Register or sign in to choose a profile picture")
+            remove_button.setToolTip("Register or sign in to manage your profile picture")
         picture_actions.addWidget(choose_button)
         picture_actions.addWidget(remove_button)
         picture_row.addWidget(self.avatar_preview)
@@ -592,6 +656,33 @@ class SettingsDialog(QDialog):
         _show_account_success(self, result["username"], register)
         self.accept()
 
+    def _change_account_username(self) -> None:
+        if not self.profile_store or not self.profile_store.account_token:
+            _show_account_error(self, NetworkError("Sign in before changing your username."))
+            return
+        try:
+            username = normalize_username(self.account_username_input.text())
+            server_url = self.account_server_input.text().strip().rstrip("/")
+            if not server_url:
+                raise ValueError("Enter the server URL.")
+            client = ArchChatClient(server_url, self.profile_store.account_token)
+            result = client.change_username(username)
+        except (ValueError, NetworkError) as error:
+            _show_account_error(self, error)
+            return
+        self.profile_store.save_username(result["username"])
+        self.profile_store.save_server_url(server_url)
+        self.account_username = result["username"]
+        self.account_token = self.profile_store.account_token
+        self.account_status.setText(f"Signed in as @{result['username']}")
+        _show_message(
+            self,
+            "Username changed",
+            f"Your username is now @{result['username']}. Your previous username will remain unavailable.",
+            QMessageBox.Icon.Information,
+        )
+        self.accept()
+
     @property
     def selected_theme(self) -> str:
         return "light" if self.light_option.isChecked() else "dark"
@@ -606,6 +697,14 @@ class SettingsDialog(QDialog):
             self.avatar_preview.setPixmap(pixmap)
 
     def choose_avatar(self) -> None:
+        if not self.profile_store or not self.profile_store.account_token:
+            _show_message(
+                self,
+                "Sign in required",
+                "Register or sign in before choosing a profile picture.",
+                QMessageBox.Icon.Warning,
+            )
+            return
         filename, _ = QFileDialog.getOpenFileName(
             self,
             "Choose profile picture",
@@ -624,6 +723,14 @@ class SettingsDialog(QDialog):
         self._set_preview(source)
 
     def remove_avatar(self) -> None:
+        if not self.profile_store or not self.profile_store.account_token:
+            _show_message(
+                self,
+                "Sign in required",
+                "Register or sign in before changing your profile picture.",
+                QMessageBox.Icon.Warning,
+            )
+            return
         self.avatar_source = None
         self.remove_avatar_requested = True
         self.photo_status.setText("No profile picture")
@@ -1288,6 +1395,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self._build_inbox())
         root_layout.addWidget(self._build_chat(), 1)
         self.setCentralWidget(root)
+        self.apply_theme(self.current_theme)
         self.refresh()
         if self.conversations:
             self.select_conversation(self.conversations[0].id)
@@ -1865,13 +1973,7 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def edit_username(self) -> None:
-        dialog = UsernameDialog("Your username", "This username is saved in profile.json on this computer.", self.username, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self.username = self.profile_store.save_username(dialog.username)
-        self.profile_button.setToolTip(f"@{self.username} · Edit username" + (" · OWNER" if _is_owner(self.username) else ""))
-        self.refresh_profile_button()
-        self.refresh()
+        self.open_settings()
 
     def refresh_profile_button(self) -> None:
         avatar_path = self.profile_store.avatar_path
@@ -1883,7 +1985,7 @@ class MainWindow(QMainWindow):
             self.profile_button.setText("")
             self.profile_button.setIcon(QIcon(pixmap))
             self.profile_button.setIconSize(QSize(30, 30))
-        self.profile_button.setToolTip(f"@{self.username} · Edit username")
+        self.profile_button.setToolTip(f"@{self.username} · Profile and settings")
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(
@@ -1938,18 +2040,32 @@ class MainWindow(QMainWindow):
 
     def apply_theme(self, theme: str) -> None:
         self.current_theme = theme
-        text_color = QColor("#000000" if theme == "light" else "#ffffff")
+        dark = theme != "light"
+        text_color = QColor("#f1f4f6" if dark else "#000000")
+        window_color = QColor("#0e1117" if dark else "#f3f6fb")
+        base_color = QColor("#111820" if dark else "#ffffff")
+        alternate_color = QColor("#141920" if dark else "#eaf0f6")
+        button_color = QColor("#1d252e" if dark else "#e8eef5")
+        highlight_color = QColor("#185b53" if dark else "#b8e3d8")
         app = QApplication.instance()
         if app:
             palette = app.palette()
-            for role in (
-                QPalette.ColorRole.WindowText,
-                QPalette.ColorRole.Text,
-                QPalette.ColorRole.ButtonText,
-                QPalette.ColorRole.BrightText,
-                QPalette.ColorRole.PlaceholderText,
+            for role, color in (
+                (QPalette.ColorRole.Window, window_color),
+                (QPalette.ColorRole.WindowText, text_color),
+                (QPalette.ColorRole.Base, base_color),
+                (QPalette.ColorRole.AlternateBase, alternate_color),
+                (QPalette.ColorRole.Text, text_color),
+                (QPalette.ColorRole.Button, button_color),
+                (QPalette.ColorRole.ButtonText, text_color),
+                (QPalette.ColorRole.BrightText, text_color),
+                (QPalette.ColorRole.PlaceholderText, QColor("#8b98a4" if dark else "#68737d")),
+                (QPalette.ColorRole.Highlight, highlight_color),
+                (QPalette.ColorRole.HighlightedText, QColor("#ffffff" if dark else "#000000")),
+                (QPalette.ColorRole.ToolTipBase, QColor("#202a33" if dark else "#ffffff")),
+                (QPalette.ColorRole.ToolTipText, text_color),
             ):
-                palette.setColor(role, text_color)
+                palette.setColor(role, color)
             app.setPalette(palette)
             app.setWindowIcon(QIcon(str(_app_mark_path(theme))))
         self.setStyleSheet(APP_STYLE_LIGHT if theme == "light" else APP_STYLE_DARK)

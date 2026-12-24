@@ -46,6 +46,15 @@ class ArchChatAuthHttpTests(unittest.TestCase):
                 self.client.login("auth_user", "password123")
         self.assertIsNone(self.client.token)
 
+    def test_username_change_updates_the_authenticated_session(self):
+        self.client.register("rename_user", "password123")
+        result = self.client.change_username("renamed_user")
+        self.assertEqual(result["username"], "renamed_user")
+        self.assertTrue(self.client.heartbeat()["online"])
+        with self.assertRaises(NetworkError):
+            self.client.login("rename_user", "password123")
+        self.assertEqual(self.client.login("renamed_user", "password123")["username"], "renamed_user")
+
 
 if __name__ == "__main__":
     unittest.main()

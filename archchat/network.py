@@ -76,6 +76,9 @@ class ArchChatClient:
         self.token = self._validate_account_session(result)
         return result
 
+    def change_username(self, username: str) -> dict:
+        return self._request("POST", "/account/username", {"username": username}, authenticated=True)
+
     def heartbeat(self) -> dict:
         return self._request("POST", "/heartbeat", {}, authenticated=True)
 

@@ -5,12 +5,13 @@ import subprocess
 
 from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from archchat.profile import ProfileStore
 from archchat.store import ChatStore
-from archchat.ui import MainWindow, UsernameDialog
+from archchat.ui import MainWindow
 from archchat.updater import UpdateError, load_repository
+from archchat import __desktop_id__
 
 
 def main() -> int:
@@ -18,7 +19,7 @@ def main() -> int:
     app.setApplicationName("ArchChat")
     app.setApplicationDisplayName("Arch Chat")
     flatpak_id = os.environ.get("FLATPAK_ID")
-    app.setDesktopFileName(flatpak_id if flatpak_id else "arch-chat")
+    app.setDesktopFileName(flatpak_id if flatpak_id else __desktop_id__)
     app.setOrganizationName("ArchChat")
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "arch-chat.svg")))
 
@@ -31,15 +32,6 @@ def main() -> int:
         update_config_error = str(error)
 
     profile_store = ProfileStore(data_dir / "profile.json")
-    if profile_store.username is None:
-        dialog = UsernameDialog(
-            "Choose your global Arch Chat username. It is saved in your local profile.",
-            "Pick a local username. It is saved in profile.json on this computer.",
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return 0
-        profile_store.save_username(dialog.username)
-
     mark_name = "arch-chat-light.svg" if profile_store.theme == "light" else "arch-chat-dark.svg"
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / mark_name)))
 

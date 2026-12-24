@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from archchat import __desktop_id__
+
 
 APP_ID = "arch-chat"
 
@@ -28,7 +30,7 @@ def desktop_entry(executable: Path) -> str:
         "Terminal=false\n"
         "Categories=Network;InstantMessaging;\n"
         "StartupNotify=true\n"
-        f"StartupWMClass={APP_ID}\n"
+        f"StartupWMClass={__desktop_id__}\n"
     )
 
 
@@ -84,9 +86,18 @@ def install(project_root: Path | None = None, data_home: Path | None = None) -> 
             )
 
     executable = environment_dir / "bin" / APP_ID
-    desktop_file = applications_dir / f"{APP_ID}.desktop"
+    desktop_file = applications_dir / f"{__desktop_id__}.desktop"
     desktop_file.write_text(desktop_entry(executable), encoding="utf-8")
     desktop_file.chmod(0o644)
+    legacy_desktop_file = applications_dir / f"{APP_ID}.desktop"
+    if legacy_desktop_file != desktop_file and legacy_desktop_file.is_file():
+        legacy_entry = legacy_desktop_file.read_text(encoding="utf-8")
+        if (
+            "Name=Arch Chat\n" in legacy_entry
+            and f"Exec={_quote_exec(executable)}\n" in legacy_entry
+            and f"Icon={APP_ID}\n" in legacy_entry
+        ):
+            legacy_desktop_file.unlink()
     ready_marker.write_text("installed\n", encoding="utf-8")
 
     updater = shutil.which("update-desktop-database")
