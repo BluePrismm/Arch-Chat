@@ -32,10 +32,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from archchat.network import ArchChatClient, NetworkError
 from archchat.profile import ProfileStore, normalize_username
 from archchat.store import ChatStore, Conversation, Message
 from archchat.updater import ReleaseChecker, ReleaseInstaller, ReleaseUpdate
 from archchat import __version__
+
+
+APP_STYLE_DARK = """
+QMainWindow, QWidget#chatPanel { background: #0e1117; color: #e8eef5; }
+QWidget#rail { background: #090c11; }
+QWidget#inbox { background: #141920; }
+QWidget#chatHeader { background: #11161d; }
+QLabel#chatName { color: #f1f5f9; }
+QLabel#chatHandle { color: #64dfe9; }
+QLineEdit { background: #0f141b; color: #e8eef5; border: 1px solid #303c49; }
+QPushButton#primaryButton { background: #153a40; color: #9af8ff; }
+QPushButton#secondaryButton { background: #1d252e; color: #c2ccd5; }
+QDialog, QMessageBox { background: #151b23; color: #e8eef5; }
+"""
+
+APP_STYLE_LIGHT = """
+QMainWindow, QWidget#chatPanel { background: #f3f6fb; color: #202a35; }
+QWidget#rail { background: #e8eef5; }
+QWidget#inbox { background: #eaf0f6; }
+QWidget#chatHeader { background: #ffffff; }
+QLabel#chatName { color: #202a35; }
+QLabel#chatHandle { color: #177d88; }
+QLineEdit { background: #fbfcfe; color: #202a35; border: 1px solid #c7d1dc; }
+QPushButton#primaryButton { background: #1793d1; color: #ffffff; }
+QPushButton#secondaryButton { background: #eeeeee; color: #222222; }
+QDialog, QMessageBox { background: #dddddd; color: #222222; }
+"""
 
 
 def _local_time(value: str) -> str:
@@ -267,8 +295,77 @@ class UsernameDialog(QDialog):
         self.accept()
 
 
+class AccountDialog(QDialog):
+    def __init__(self, profile_store: ProfileStore, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.profile_store = profile_store
+        self.account_username = ""
+        self.account_token = ""
+        self.setWindowTitle("Settings")
+        self.setModal(True)
+        self.setFixedWidth(430)
+        self.result_username = ""
+        self.result_token = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 21, 24, 22)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel("ARCHCHAT / ACCOUNT"))
+        title = QLabel("Register or sign in")
+        title.setObjectName("dialogTitle")
+        layout.addWidget(title)
+
+        layout.addWidget(QLabel("Server URL"))
+        self.server_input = QLineEdit(profile_store.server_url or "http://127.0.0.1:8765")
+        layout.addWidget(self.server_input)
+        layout.addWidget(QLabel("Username"))
+        self.username_input = QLineEdit(profile_store.username or "")
+        self.username_input.setMaxLength(24)
+        layout.addWidget(self.username_input)
+        layout.addWidget(QLabel("Password"))
+        self.password_input = QLineEdit()
+        self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_input.setPlaceholderText("At least 8 characters")
+        layout.addWidget(self.password_input)
+
+        buttons = QHBoxLayout()
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.reject)
+        login = QPushButton("Sign in")
+        login.setObjectName("secondaryButton")
+        login.clicked.connect(lambda: self._authenticate(False))
+        register = QPushButton("Register")
+        register.setObjectName("primaryButton")
+        register.clicked.connect(lambda: self._authenticate(True))
+        buttons.addWidget(cancel)
+        buttons.addWidget(login)
+        buttons.addWidget(register)
+        layout.addLayout(buttons)
+
+    def _authenticate(self, register: bool) -> None:
+        try:
+            username = normalize_username(self.username_input.text())
+            password = self.password_input.text()
+            server_url = self.server_input.text().strip().rstrip("/")
+            if not server_url:
+                raise ValueError("Enter the server URL.")
+            client = ArchChatClient(server_url)
+            result = client.register(username, password) if register else client.login(username, password)
+        except (ValueError, NetworkError) as error:
+            _show_message(self, "Account unavailable", str(error), QMessageBox.Icon.Warning)
+            return
+        self.profile_store.save_username(username)
+        self.profile_store.save_server_url(server_url)
+        self.profile_store.save_account_token(result["token"])
+        self.result_username = username
+        self.result_token = result["token"]
+        self.accept()
+
+
 class SettingsDialog(QDialog):
     CHECK_UPDATES = 2
+    SIGN_OUT = 3
 
     def __init__(
         self,
@@ -276,6 +373,7 @@ class SettingsDialog(QDialog):
         avatar_path: Path | None,
         background_path: Path | None = None,
         parent: QWidget | None = None,
+        profile_store: ProfileStore | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Settings")
@@ -292,26 +390,44 @@ class SettingsDialog(QDialog):
         eyebrow = QLabel("ARCHCHAT / PREFERENCES")
         eyebrow.setObjectName("eyebrow")
         layout.addWidget(eyebrow)
-        heading = QLabel("Settings.")
+        heading = QLabel("Profile & Settings.")
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
 
-        update_row = QHBoxLayout()
-        update_label = QVBoxLayout()
-        update_title = QLabel("App updates")
-        update_title.setObjectName("fieldLabel")
-        update_note = QLabel("Check GitHub for a newer release")
-        update_note.setObjectName("dialogNote")
-        update_label.addWidget(update_title)
-        update_label.addWidget(update_note)
-        check_updates = QPushButton("Check now")
-        check_updates.setObjectName("checkUpdatesButton")
-        check_updates.clicked.connect(lambda: self.done(self.CHECK_UPDATES))
-        update_row.addLayout(update_label, 1)
-        update_row.addWidget(check_updates)
-        layout.addLayout(update_row)
+        account_label = QLabel("Account")
+        account_label.setObjectName("fieldLabel")
+        layout.addWidget(account_label)
+        if profile_store:
+            self.account_status = QLabel(
+                f"Signed in as @{profile_store.username}" if profile_store.account_token else "Not signed in"
+            )
+            self.account_status.setObjectName("dialogNote")
+            layout.addWidget(self.account_status)
+            self.account_server_input = QLineEdit(profile_store.server_url or "http://127.0.0.1:8765")
+            self.account_username_input = QLineEdit(profile_store.username or "")
+            self.account_password_input = QLineEdit()
+            self.account_password_input.setEchoMode(QLineEdit.EchoMode.Password)
+            self.account_password_input.setPlaceholderText("At least 8 characters")
+            layout.addWidget(QLabel("Server URL"))
+            layout.addWidget(self.account_server_input)
+            layout.addWidget(QLabel("Username"))
+            layout.addWidget(self.account_username_input)
+            layout.addWidget(QLabel("Password"))
+            layout.addWidget(self.account_password_input)
+            account_buttons = QHBoxLayout()
+            sign_in = QPushButton("Sign in")
+            sign_in.clicked.connect(lambda: self._authenticate_account(False))
+            register = QPushButton("Register")
+            register.clicked.connect(lambda: self._authenticate_account(True))
+            sign_out = QPushButton("Sign out")
+            sign_out.clicked.connect(lambda: self.done(self.SIGN_OUT))
+            account_buttons.addWidget(sign_in)
+            account_buttons.addWidget(register)
+            account_buttons.addWidget(sign_out)
+            layout.addLayout(account_buttons)
 
-        theme_label = QLabel("Appearance")
+        layout.addWidget(QLabel("Appearance"))
+        theme_label = QLabel("Theme")
         theme_label.setObjectName("fieldLabel")
         layout.addWidget(theme_label)
         theme_row = QHBoxLayout()
@@ -374,6 +490,21 @@ class SettingsDialog(QDialog):
         background_row.addWidget(self.background_status, 1)
         layout.addLayout(background_row)
 
+        update_row = QHBoxLayout()
+        update_label = QVBoxLayout()
+        update_title = QLabel("App updates")
+        update_title.setObjectName("fieldLabel")
+        update_note = QLabel("Check GitHub for a newer release")
+        update_note.setObjectName("dialogNote")
+        update_label.addWidget(update_title)
+        update_label.addWidget(update_note)
+        check_updates = QPushButton("Check now")
+        check_updates.setObjectName("checkUpdatesButton")
+        check_updates.clicked.connect(lambda: self.done(self.CHECK_UPDATES))
+        update_row.addLayout(update_label, 1)
+        update_row.addWidget(check_updates)
+        layout.addLayout(update_row)
+
         note = QLabel("Theme, profile picture, and chat wallpaper stay on this computer.")
         note.setObjectName("dialogNote")
         layout.addWidget(note)
@@ -388,6 +519,28 @@ class SettingsDialog(QDialog):
         buttons.addWidget(cancel)
         buttons.addWidget(save)
         layout.addLayout(buttons)
+
+    def _authenticate_account(self, register: bool) -> None:
+        if not self.profile_store:
+            return
+        try:
+            username = normalize_username(self.account_username_input.text())
+            password = self.account_password_input.text()
+            server_url = self.account_server_input.text().strip().rstrip("/")
+            if not server_url:
+                raise ValueError("Enter the server URL.")
+            client = ArchChatClient(server_url)
+            result = client.register(username, password) if register else client.login(username, password)
+        except (ValueError, NetworkError) as error:
+            _show_message(self, "Account unavailable", str(error), QMessageBox.Icon.Warning)
+            return
+        self.profile_store.save_username(result["username"])
+        self.profile_store.save_server_url(server_url)
+        self.profile_store.save_account_token(result["token"])
+        self.account_username = result["username"]
+        self.account_token = result["token"]
+        self.account_status.setText(f"Signed in as @{result['username']}")
+        self.accept()
 
     @property
     def selected_theme(self) -> str:
@@ -634,13 +787,16 @@ class MainWindow(QMainWindow):
         self.update_reminder.timeout.connect(self.check_for_updates)
         self.username = profile_store.username or "user"
         self.current_theme = profile_store.theme
-        self.conversations: list[Conversation] = []
-        self.selected_id: str | None = None
-        self.active_filter = "all"
-        self.setWindowTitle("Arch Chat")
-        self.setMinimumSize(820, 580)
-        self.resize(1180, 780)
-        self.setStyleSheet(APP_STYLE_LIGHT if self.current_theme == "light" else APP_STYLE_DARK)
+        server_url = profile_store.server_url or os.environ.get("ARCHCHAT_SERVER_URL", "")
+        self.network = ArchChatClient(server_url, profile_store.account_token) if server_url else None
+        self.last_message_id = 0
+        self.presence_by_username = {}
+        self.seen_friend_requests = set()
+        self.network_timer = QTimer(self)
+        self.network_timer.setInterval(3000)
+        self.network_timer.timeout.connect(self.poll_network)
+        if self.network:
+            self.network_timer.start()
 
         root = QWidget()
         root_layout = QHBoxLayout(root)
@@ -685,20 +841,13 @@ class MainWindow(QMainWindow):
         messages.setAccessibleName("Messages")
         messages.setFixedSize(46, 46)
         layout.addWidget(messages, 0, Qt.AlignmentFlag.AlignHCenter)
-        settings = QPushButton("⚙")
-        settings.setObjectName("settingsNav")
-        settings.setToolTip("Settings")
-        settings.setAccessibleName("Settings")
-        settings.setFixedSize(46, 46)
-        settings.clicked.connect(self.open_settings)
-        layout.addWidget(settings, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
         profile = QPushButton(self.username[0].upper())
         profile.setObjectName("profileAvatar")
         profile.setFixedSize(38, 38)
-        profile.setToolTip(f"@{self.username} · Edit username")
-        profile.setAccessibleName("Edit username")
-        profile.clicked.connect(self.edit_username)
+        profile.setToolTip(f"@{self.username} · Profile and settings")
+        profile.setAccessibleName("Profile and settings")
+        profile.clicked.connect(self.open_settings)
         layout.addWidget(profile, 0, Qt.AlignmentFlag.AlignHCenter)
         self.profile_button = profile
         self.refresh_profile_button()
@@ -945,7 +1094,10 @@ class MainWindow(QMainWindow):
         self.header_avatar.setText(conversation.avatar)
         self.header_avatar.setStyleSheet(f"background: {conversation.color};")
         self.chat_name.setText(conversation.name)
-        self.chat_handle.setText("●  " + conversation.handle)
+        online = self.presence_by_username.get(conversation.name, False)
+        marker = "●" if online else "○"
+        state = "Online" if online else "Offline"
+        self.chat_handle.setText(f"{marker}  {conversation.handle}  ·  {state}" if self.network else "●  " + conversation.handle)
 
         previous: Message | None = None
         for message in conversation.messages:
@@ -1090,13 +1242,18 @@ class MainWindow(QMainWindow):
         if not conversation or not text.strip():
             return
         self.store.send_message(conversation.id, text)
+        if self.network:
+            try:
+                self.network.send(conversation.handle.lstrip("@"), text)
+            except NetworkError as error:
+                _show_message(self, "Message not delivered online", str(error), QMessageBox.Icon.Warning)
         self.message_input.clear()
         self.refresh()
 
     def add_friend(self) -> None:
         dialog = UsernameDialog(
             "Add friend",
-            "Add a username to your local friends list. This does not search online accounts.",
+            "Search the registered account server and send a friend request.",
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -1105,9 +1262,18 @@ class MainWindow(QMainWindow):
             _show_message(self, "That is your username", "Add another username from your friends list.")
             return
         try:
-            conversation_id = self.store.add_friend(dialog.username)
-        except ValueError as error:
-            _show_message(self, "Friend already added", str(error))
+            if not self.network:
+                self.open_account()
+                if not self.network:
+                    return
+            try:
+                self.network.friend_request(dialog.username)
+                conversation_id = self.store.ensure_friend(dialog.username)
+            except (NetworkError, ValueError) as error:
+                _show_message(self, "Could not add friend", str(error), QMessageBox.Icon.Warning)
+                return
+        except (NetworkError, ValueError) as error:
+            _show_message(self, "Could not add friend", str(error))
             return
         self.selected_id = conversation_id
         self.active_filter = "all"
@@ -1141,10 +1307,21 @@ class MainWindow(QMainWindow):
             self.profile_store.avatar_path,
             self.profile_store.background_path,
             self,
+            self.profile_store,
         )
         result = dialog.exec()
-        if result == SettingsDialog.CHECK_UPDATES:
-            self.check_for_updates(manual=True)
+        if result == SettingsDialog.SIGN_OUT:
+            if self.network:
+                try:
+                    self.network.logout()
+                except NetworkError:
+                    pass
+            self.profile_store.sign_out()
+            self.network = None
+            self.network_timer.stop()
+            self.presence_by_username = {}
+            self.refresh_profile_button()
+            self.refresh()
             return
         if result != QDialog.DialogCode.Accepted:
             return
@@ -1164,6 +1341,12 @@ class MainWindow(QMainWindow):
         self.apply_theme(dialog.selected_theme)
         self.refresh_profile_button()
         self.apply_wallpaper()
+        if result == QDialog.DialogCode.Accepted:
+            if dialog.account_token:
+                self.username = dialog.account_username
+                self.network = ArchChatClient(self.profile_store.server_url, dialog.account_token)
+                self.last_message_id = 0
+                self.network_timer.start()
 
     def apply_theme(self, theme: str) -> None:
         self.current_theme = theme
@@ -1282,198 +1465,59 @@ class MainWindow(QMainWindow):
                 if worker.isRunning():
                     worker.wait()
 
+    def open_account(self) -> None:
+        dialog = AccountDialog(self.profile_store, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.username = dialog.result_username
+        self.network = ArchChatClient(self.profile_store.server_url, dialog.result_token)
+        self.last_message_id = 0
+        self.network_timer.start()
+        self.refresh_profile_button()
+        self.refresh()
 
-APP_STYLE_DARK = """
-QMainWindow, QWidget#chatPanel { background: #0e1117; color: #e8eef5; }
-QWidget#rail { background: #090c11; border-right: 1px solid #242d38; }
-QLabel#brandChat { color: #f4f7fb; font-family: "Noto Sans"; font-size: 18px; font-weight: 700; letter-spacing: 1px; }
-QLabel#brandNotice { color: #82909d; font-family: monospace; font-size: 7px; letter-spacing: 1px; }
-QPushButton#activeNav { width: 40px; height: 40px; border: 1px solid #28525b; border-radius: 9px; background: #10242b; color: #68efff; font-size: 19px; }
-QPushButton#activeNav:hover { background: #17323a; }
-QPushButton#settingsNav { width: 40px; height: 40px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: #82909d; font-size: 18px; }
-QPushButton#settingsNav:hover { border-color: #394755; background: #1b242e; color: #7deaf1; }
-QPushButton#profileAvatar { border: 1px solid #52685a; border-radius: 16px; background: #283a32; color: #d7ff9a; font-weight: 700; }
-QPushButton#profileAvatar:hover { border-color: #c6ff62; background: #33483c; }
-QWidget#inbox { background: #141920; border-right: 1px solid #28333f; }
-QLabel#eyebrow { color: #62dce9; font-family: monospace; font-size: 9px; font-weight: 600; }
-QLabel#inboxTitle { color: #f4f7fb; font-size: 30px; font-weight: 600; padding-top: 3px; }
-QPushButton#newButton { width: 34px; height: 34px; border: 1px solid #d5ff8b; border-radius: 8px; background: #c6ff62; color: #11170b; font-size: 21px; font-weight: 700; }
-QPushButton#newButton:hover { background: #ddff9b; }
-QLineEdit#searchInput, QLineEdit#messageInput { min-height: 37px; border: 1px solid #303c49; border-radius: 7px; background: #0f141b; color: #e8eef5; padding: 0 10px; selection-background-color: #25616b; }
-QLineEdit#searchInput:focus, QLineEdit#messageInput:focus { border-color: #4ad7e7; }
-QLineEdit#searchInput::placeholder, QLineEdit#messageInput::placeholder { color: #758290; }
-QPushButton#activeFilter, QPushButton#filterButton { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 0 0 9px; color: #8d99a7; font-size: 12px; }
-QPushButton#activeFilter { border-bottom-color: #59e4ef; color: #75f0f7; font-weight: 700; }
-QPushButton#filterButton:hover { color: #d5e0e9; }
-QFrame#separator { max-height: 1px; border: 0; background: #28333f; }
-QListWidget#conversationList { background: transparent; outline: 0; padding: 7px 0; }
-QListWidget#conversationList::item { border: 0; }
-QPushButton#conversationRow { border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; }
-QPushButton#conversationRow:hover { background: #1c252e; border-color: #303d49; }
-QPushButton#conversationRow[selected="true"] { background: #19262e; border: 1px solid #31545c; border-left: 3px solid #5de4ef; }
-QLabel#avatar, QLabel#headerAvatar, QLabel#introAvatar { border: 1px solid rgba(255,255,255,55); border-radius: 9px; color: #fff; font-size: 12px; font-weight: 700; }
-QLabel#conversationName { color: #eaf0f6; font-size: 12px; font-weight: 600; }
-QLabel#conversationTime, QLabel#messageTime { color: #8593a1; font-family: monospace; font-size: 9px; }
-QLabel#conversationPreview { color: #98a5b1; font-size: 11px; }
-QLabel#unreadBadge { min-width: 17px; max-width: 17px; min-height: 17px; max-height: 17px; border-radius: 8px; background: #c6ff62; color: #1a220f; font-family: monospace; font-size: 10px; font-weight: 700; }
-QLabel#inboxFooter { padding: 12px 0 15px; color: #91d97a; font-family: monospace; font-size: 9px; }
-QWidget#chatHeader { background: #11161d; }
-QLabel#chatName { color: #f1f5f9; font-size: 13px; font-weight: 700; }
-QLabel#chatHandle { color: #64dfe9; font-family: monospace; font-size: 10px; }
-QScrollArea#messageArea, QWidget#messageBody { background: #0e1117; }
-QLabel#introAvatar { font-size: 13px; }
-QLabel#introTitle { color: #f2f6fa; font-size: 15px; font-weight: 600; padding-top: 7px; }
-QLabel#introNote { color: #91a0ad; font-size: 11px; padding-top: 2px; }
-QLabel#dayDivider { color: #56dce8; font-family: monospace; font-size: 9px; font-weight: 600; padding-top: 17px; }
-QLabel#messageAuthor { color: #aebac5; font-size: 10px; }
-QLabel#theirBubble, QLabel#mineBubble { padding: 9px 12px; border: 1px solid #2b3742; border-radius: 9px; font-size: 12px; }
-QLabel#theirBubble { background: #1b222a; color: #e0e8ef; border-top-left-radius: 2px; }
-QLabel#mineBubble { background: #123036; border-color: #28616a; color: #d6fbff; border-top-right-radius: 2px; }
-QLabel#miniAvatar { border: 1px solid rgba(255,255,255,55); border-radius: 12px; color: #fff; font-size: 8px; font-weight: 700; }
-QLabel#emptyThread { color: #91a0ad; font-size: 11px; padding: 12px; }
-QFrame#composer { border: 1px solid #354450; border-radius: 9px; background: #131a22; }
-QLineEdit#messageInput { border: 0; background: transparent; }
-QPushButton#toolButton { min-width: 30px; min-height: 30px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #8c9aa8; font-size: 17px; }
-QPushButton#toolButton:hover { border-color: #31525a; background: #15252b; color: #6ce8f0; }
-QPushButton#sendButton, QPushButton#primaryButton { min-width: 34px; min-height: 34px; border: 1px solid #4ccbd8; border-radius: 7px; background: #153a40; color: #9af8ff; font-size: 17px; font-weight: 700; }
-QPushButton#sendButton:hover, QPushButton#primaryButton:hover { background: #20535a; border-color: #7af3fa; }
-QLabel#composerHint { color: #71818f; font-family: monospace; font-size: 8px; }
-QDialog { background: #151b23; color: #e8eef5; }
-QLabel#dialogTitle { color: #f2f6fa; font-size: 21px; padding: 5px 0 9px; }
-QLabel#dialogNote { color: #91a0ad; font-size: 11px; }
-QRadioButton#themeChoice { min-height: 36px; border: 1px solid #354450; border-radius: 7px; background: #131a22; color: #c8d3dd; padding: 0 11px; }
-QRadioButton#themeChoice:checked { border-color: #4ccbd8; background: #153a40; color: #9af8ff; }
-QRadioButton#themeChoice::indicator { width: 0; height: 0; }
-QLabel#photoPreview { border: 1px dashed #465562; border-radius: 32px; background: #1b242d; color: #83dfe7; font-size: 24px; }
-QLabel#photoStatus { color: #a4b0ba; font-size: 11px; }
-QPushButton#uploadButton, QPushButton#chooseBackgroundButton { min-height: 34px; border: 1px solid #4ccbd8; border-radius: 6px; background: #153a40; color: #9af8ff; padding: 0 12px; font-size: 11px; }
-QPushButton#uploadButton:hover, QPushButton#chooseBackgroundButton:hover { background: #20535a; }
-QLabel#fieldLabel { color: #a4b0ba; font-size: 11px; }
-QPushButton#secondaryButton, QPushButton#primaryButton { min-height: 34px; padding: 0 12px; font-size: 11px; }
-QPushButton#secondaryButton { border: 1px solid #394550; border-radius: 6px; background: #1d252e; color: #c2ccd5; }
-QPushButton#secondaryButton:hover { border-color: #536574; background: #26313b; }
-QPushButton#primaryButton { min-width: 110px; }
-QPushButton#checkUpdatesButton { min-height: 32px; border: 0; border-radius: 5px; background: #5865f2; color: #fff; padding: 0 12px; font-size: 11px; font-weight: 600; }
-QPushButton#checkUpdatesButton:hover { background: #4752c4; }
-QScrollBar:vertical { width: 9px; margin: 3px 1px; border: 0; background: transparent; }
-QScrollBar::handle:vertical { min-height: 28px; border-radius: 4px; background: #35414c; }
-QScrollBar::handle:vertical:hover { background: #53cbd7; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QMessageBox { background: #151b23; color: #e8eef5; }
-QMessageBox QLabel { background: transparent; color: #e8eef5; }
-QMessageBox QPushButton { min-width: 76px; min-height: 30px; border: 1px solid #394550; border-radius: 5px; background: #26313b; color: #f2f6fa; padding: 0 10px; }
-QMessageBox QPushButton:hover { background: #35414c; }
-"""
+    def poll_network(self) -> None:
+        if not self.network:
+            return
+        try:
+            self.network.heartbeat()
+            result = self.network.poll(self.last_message_id)
+            changed = False
+            for message in result.get("messages", []):
+                sender = message["sender_name"]
+                if sender.casefold() != self.username.casefold():
+                    self.store.receive_message(sender, message["text"], message["sent_at"])
+                    changed = True
+                self.last_message_id = max(self.last_message_id, int(message["id"]))
+            for friend in result.get("friends", []):
+                if friend["status"] == "accepted":
+                    self.store.ensure_friend(friend["username"])
+                    changed = True
+                elif friend.get("incoming") and friend["username"] not in self.seen_friend_requests:
+                    self.seen_friend_requests.add(friend["username"])
+                    answer = QMessageBox.question(
+                        self,
+                        "Friend request",
+                        f"@{friend['username']} wants to add you as a friend.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    )
+                    try:
+                        self.network.friend_decision(friend["username"], answer == QMessageBox.StandardButton.Yes)
+                    except NetworkError as error:
+                        _show_message(self, "Friend request failed", str(error), QMessageBox.Icon.Warning)
+                    changed = True
+            self.presence_by_username = result.get("presence", {})
+            if changed:
+                self.refresh()
+            else:
+                self.refresh_presence()
+        except NetworkError:
+            self.refresh_presence()
 
-APP_STYLE_LIGHT = APP_STYLE_DARK + """
-QMainWindow, QWidget#chatPanel { background: #f3f6fb; color: #202a35; }
-QWidget#rail { background: #e8eef5; border-right: 1px solid #cbd6e1; }
-QLabel#brandChat { color: #202a35; }
-QLabel#brandNotice { color: #627181; }
-QPushButton#activeNav { border-color: #9edce1; background: #d7f0f2; color: #146c75; }
-QPushButton#activeNav:hover { background: #c7e9ec; }
-QPushButton#settingsNav { color: #586777; }
-QPushButton#settingsNav:hover { border-color: #a5cdd1; background: #dcecef; color: #146c75; }
-QPushButton#profileAvatar { border-color: #a8c18c; background: #e2efd4; color: #374c26; }
-QPushButton#profileAvatar:hover { border-color: #88a965; background: #d5e9c2; }
-QWidget#inbox { background: #eaf0f6; border-right-color: #cbd6e1; }
-QLabel#eyebrow { color: #177d88; }
-QLabel#inboxTitle { color: #202a35; }
-QLineEdit#searchInput, QLineEdit#messageInput { border-color: #c7d1dc; background: #fbfcfe; color: #202a35; selection-background-color: #a9e3e7; }
-QLineEdit#searchInput:focus, QLineEdit#messageInput:focus { border-color: #2698a4; }
-QLineEdit#searchInput::placeholder, QLineEdit#messageInput::placeholder { color: #7a8794; }
-QPushButton#activeFilter, QPushButton#filterButton { color: #667482; }
-QPushButton#activeFilter { border-bottom-color: #168a96; color: #126d77; }
-QPushButton#filterButton:hover { background: #e3e5e8; color: #313338; }
-QFrame#separator { background: #e3e5e8; }
-QPushButton#conversationRow:hover { background: #e8e9ed; }
-QPushButton#conversationRow[selected="true"] { background: #dfe1e5; }
-QLabel#conversationName, QLabel#messageAuthor, QLabel#chatName { color: #313338; }
-QLabel#conversationPreview, QLabel#chatHandle, QLabel#conversationTime, QLabel#messageTime { color: #555555; }
-QLabel#theirBubble { background: #f1f1f1; border: 1px solid #777777; border-radius: 0; color: #222222; }
-QLabel#mineBubble { background: #d2e9f4; border: 1px solid #1793d1; border-radius: 0; color: #16313f; }
-QFrame#composer { border: 1px solid #777777; border-radius: 0; background: #eeeeee; }
-QLineEdit#messageInput { border: 0; background: transparent; color: #222222; }
-QPushButton#toolButton { border: 1px solid #777777; border-radius: 0; background: #eeeeee; color: #222222; }
-QPushButton#sendButton, QPushButton#primaryButton { border: 2px outset #999999; border-radius: 0; background: #1793d1; color: #ffffff; }
-QPushButton#secondaryButton { border: 2px outset #999999; border-radius: 0; background: #eeeeee; color: #222222; }
-QDialog, QMessageBox { background: #dddddd; color: #222222; border: 1px solid #777777; }
-QLineEdit, QRadioButton#themeChoice { border: 1px solid #777777; border-radius: 0; background: #ffffff; color: #222222; }
-QScrollBar:vertical { width: 12px; border: 1px solid #777777; background: #dddddd; }
-QScrollBar::handle:vertical { border: 1px solid #999999; border-radius: 0; background: #aaaaaa; }
-"""
-
-APP_STYLE_DARK += """
-QMainWindow, QWidget#chatPanel, QScrollArea#messageArea, QWidget#messageBody { background: #242424; color: #dddddd; font-family: "DejaVu Sans"; }
-QWidget#rail { background: #303030; border-right: 2px solid #171717; }
-QWidget#inbox { background: #292929; border-right: 2px solid #151515; }
-QWidget#chatHeader { background: #353535; border-bottom: 1px solid #171717; }
-QLabel#brandChat { color: #eeeeee; font-family: "DejaVu Sans"; font-size: 9px; font-weight: 700; letter-spacing: 0; }
-QLabel#brandNotice { color: #aaaaaa; font-family: "DejaVu Sans Mono"; font-size: 6px; letter-spacing: 0; }
-QPushButton#activeNav, QPushButton#settingsNav { width: 38px; height: 38px; border: 1px solid #777777; border-radius: 0; background: #454545; color: #eeeeee; }
-QPushButton#activeNav:hover, QPushButton#settingsNav:hover { border: 1px solid #1793d1; background: #505050; }
-QPushButton#profileAvatar { border: 1px solid #777777; border-radius: 3px; background: #555555; }
-QFrame#railDivider, QFrame#separator { background: #777777; border: 0; }
-QLabel#inboxTitle { font-family: "DejaVu Serif"; font-size: 22px; font-weight: 700; }
-QPushButton#newButton { width: 27px; height: 27px; border: 1px solid #888888; border-radius: 0; background: #d4d4d4; color: #222222; }
-QLineEdit#searchInput { min-height: 27px; border: 1px solid #777777; border-radius: 0; background: #eeeeee; color: #222222; padding: 0 6px; }
-QPushButton#activeFilter, QPushButton#filterButton { border: 1px solid #777777; border-radius: 0; background: #4a4a4a; color: #dddddd; padding: 4px 7px; }
-QPushButton#activeFilter { background: #1793d1; color: #ffffff; }
-QPushButton#conversationRow { min-height: 55px; border: 1px solid transparent; border-radius: 0; background: transparent; }
-QPushButton#conversationRow:hover { border: 1px dashed #777777; background: #343434; }
-QPushButton#conversationRow[selected="true"] { border: 1px solid #1793d1; border-left: 5px solid #1793d1; background: #3b3b3b; }
-QLabel#avatar, QLabel#headerAvatar, QLabel#introAvatar, QLabel#messageAvatar, QLabel#miniAvatar { border: 1px solid #888888; border-radius: 2px; }
-QLabel#conversationName, QLabel#chatName, QLabel#messageAuthor { color: #f2f2f2; font-weight: 700; }
-QLabel#conversationPreview, QLabel#chatHandle, QLabel#conversationTime, QLabel#messageTime { color: #bbbbbb; }
-QLabel#unreadBadge { border: 1px solid #aaaaaa; border-radius: 0; background: #1793d1; color: #ffffff; }
-QLabel#dayDivider, QLabel#dateDivider { color: #cccccc; border-bottom: 1px dotted #777777; font-size: 10px; }
-QLabel#theirBubble, QLabel#mineBubble, QLabel#messageText { border: 1px solid #777777; border-radius: 0; font-size: 12px; }
-QLabel#theirBubble { background: #454545; color: #eeeeee; }
-QLabel#mineBubble { background: #31566b; border-color: #1793d1; color: #ffffff; }
-QWidget#messageRow:hover { background: transparent; }
-QFrame#composer { border: 1px solid #777777; border-radius: 0; background: #3a3a3a; }
-QLineEdit#messageInput { min-height: 38px; border: 0; background: transparent; color: #ffffff; }
-QPushButton#toolButton { border: 1px solid #777777; border-radius: 0; background: #454545; color: #dddddd; }
-QPushButton#sendButton, QPushButton#primaryButton { border: 2px outset #999999; border-radius: 0; background: #1793d1; color: #ffffff; }
-QPushButton#sendButton:pressed, QPushButton#primaryButton:pressed { border-style: inset; }
-QPushButton#secondaryButton { border: 2px outset #999999; border-radius: 0; background: #555555; color: #ffffff; }
-QPushButton#secondaryButton:pressed { border-style: inset; }
-QDialog, QMessageBox { background: #3b3b3b; color: #eeeeee; border: 1px solid #888888; }
-QLineEdit, QRadioButton#themeChoice { border: 1px solid #777777; border-radius: 0; background: #eeeeee; color: #222222; }
-QLabel#dialogTitle { font-family: "DejaVu Serif"; font-size: 19px; }
-QScrollBar:vertical { width: 12px; border: 1px solid #777777; background: #353535; }
-QScrollBar::handle:vertical { border: 1px solid #999999; border-radius: 0; background: #555555; }
-"""
-
-APP_STYLE_LIGHT += """
-QMainWindow, QWidget#chatPanel, QScrollArea#messageArea, QWidget#messageBody { background: #e4e4e4; color: #222222; font-family: "DejaVu Sans"; }
-QWidget#rail { background: #cccccc; border-right: 2px solid #777777; }
-QWidget#inbox { background: #dddddd; border-right: 2px solid #777777; }
-QWidget#chatHeader { background: #eeeeee; border-bottom: 1px solid #777777; }
-QLabel#brandChat { color: #222222; font-family: "DejaVu Sans"; font-size: 9px; }
-QLabel#brandNotice { color: #555555; font-family: "DejaVu Sans Mono"; font-size: 6px; }
-QPushButton#activeNav, QPushButton#settingsNav { width: 38px; height: 38px; border: 1px solid #777777; border-radius: 0; background: #eeeeee; color: #222222; }
-QPushButton#activeNav:hover, QPushButton#settingsNav:hover { border: 1px solid #1793d1; background: #f8f8f8; }
-QFrame#railDivider, QFrame#separator { background: #777777; border: 0; }
-QLabel#inboxTitle { font-family: "DejaVu Serif"; font-size: 22px; }
-QPushButton#newButton { border: 2px outset #999999; border-radius: 0; background: #eeeeee; color: #222222; }
-QLineEdit#searchInput { min-height: 27px; border: 1px solid #777777; border-radius: 0; background: #ffffff; color: #222222; }
-QPushButton#activeFilter, QPushButton#filterButton { border: 1px solid #777777; border-radius: 0; background: #eeeeee; color: #222222; padding: 4px 7px; }
-QPushButton#activeFilter { background: #1793d1; color: #ffffff; }
-QPushButton#conversationRow { min-height: 55px; border: 1px solid transparent; border-radius: 0; }
-QPushButton#conversationRow:hover { border: 1px dashed #777777; background: #eeeeee; }
-QPushButton#conversationRow[selected="true"] { border: 1px solid #1793d1; border-left: 5px solid #1793d1; background: #cfe6f2; }
-QLabel#conversationName, QLabel#chatName, QLabel#messageAuthor { color: #222222; }
-QLabel#conversationPreview, QLabel#chatHandle, QLabel#conversationTime, QLabel#messageTime { color: #555555; }
-QLabel#theirBubble { background: #f1f1f1; border: 1px solid #777777; border-radius: 0; color: #222222; }
-QLabel#mineBubble { background: #d2e9f4; border: 1px solid #1793d1; border-radius: 0; color: #16313f; }
-QFrame#composer { border: 1px solid #777777; border-radius: 0; background: #eeeeee; }
-QLineEdit#messageInput { border: 0; background: transparent; color: #222222; }
-QPushButton#toolButton { border: 1px solid #777777; border-radius: 0; background: #eeeeee; color: #222222; }
-QPushButton#sendButton, QPushButton#primaryButton { border: 2px outset #999999; border-radius: 0; background: #1793d1; color: #ffffff; }
-QPushButton#secondaryButton { border: 2px outset #999999; border-radius: 0; background: #eeeeee; color: #222222; }
-QDialog, QMessageBox { background: #dddddd; color: #222222; border: 1px solid #777777; }
-QLineEdit, QRadioButton#themeChoice { border: 1px solid #777777; border-radius: 0; background: #ffffff; color: #222222; }
-QScrollBar:vertical { width: 12px; border: 1px solid #777777; background: #dddddd; }
-QScrollBar::handle:vertical { border: 1px solid #999999; border-radius: 0; background: #aaaaaa; }
-"""
+    def refresh_presence(self) -> None:
+        conversation = self.selected_conversation()
+        if conversation:
+            online = self.presence_by_username.get(conversation.name, False)
+            marker = "●" if online else "○"
+            state = "Online" if online else "Offline"
+            self.chat_handle.setText(f"{marker}  {conversation.handle}  ·  {state}" if self.network else "●  " + conversation.handle)

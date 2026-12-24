@@ -30,6 +30,20 @@ The installer creates a private virtual environment and adds **Arch Chat** to yo
 
 To launch from a terminal instead, run `python3 -m archchat` from the source directory after installing the project dependencies.
 
+## Registered accounts, friends, and presence
+
+Arch Chat can use a shared account server for registration, login, friend requests, direct messages, and online/offline presence:
+
+```sh
+python3 -m archchat.server --host 0.0.0.0 --port 8765 --database archchat-server.sqlite3
+```
+
+The server requires a network-reachable URL such as `https://chat.example.com`. For local testing, use `http://127.0.0.1:8765`. In the app, click your profile avatar and use **Register** or **Sign in**.
+
+Each account needs a unique username and password. Use **+** in the inbox to send a friend request to another registered username. Accepted friends show **Online** or **Offline** in the conversation header. The app sends heartbeat data every few seconds and polls for new messages and presence updates.
+
+Server deployments should place this HTTP server behind HTTPS, a firewall, and a reverse proxy if it will be exposed to the Internet.
+
 ## Run with Flatpak
 
 Install Flatpak and Flatpak Builder, then add Flathub:

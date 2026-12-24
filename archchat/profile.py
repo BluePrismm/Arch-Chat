@@ -159,3 +159,33 @@ class ProfileStore:
         self._write_data(data)
         for filename in _BACKGROUND_FILENAMES:
             (self.path.parent / filename).unlink(missing_ok=True)
+
+    @property
+    def server_url(self) -> str:
+        value = self._read_data().get("server_url")
+        return value.strip().rstrip("/") if isinstance(value, str) and value.strip() else ""
+
+    def save_server_url(self, server_url: str) -> None:
+        data = self._read_data()
+        cleaned = server_url.strip().rstrip("/")
+        if cleaned:
+            data["server_url"] = cleaned
+        else:
+            data.pop("server_url", None)
+        self._write_data(data)
+
+    @property
+    def account_token(self) -> str | None:
+        value = self._read_data().get("account_token")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    def save_account_token(self, token: str | None) -> None:
+        data = self._read_data()
+        if token:
+            data["account_token"] = token.strip()
+        else:
+            data.pop("account_token", None)
+        self._write_data(data)
+
+    def sign_out(self) -> None:
+        self.save_account_token(None)

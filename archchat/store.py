@@ -198,6 +198,20 @@ class ChatStore:
                 )
         return conversation_id
 
+    def ensure_friend(self, username: str) -> str:
+        clean_username = normalize_username(username)
+        username_key = clean_username.casefold()
+        existing_friend = self.connection.execute(
+            "SELECT 1 FROM friends WHERE username_key = ?", (username_key,)
+        ).fetchone()
+        if existing_friend:
+            existing = self.connection.execute(
+                "SELECT id FROM conversations WHERE lower(handle) = ?",
+                (f"@{username_key}",),
+            ).fetchone()
+            return existing["id"] if existing else self.add_friend(clean_username)
+        return self.add_friend(clean_username)
+
     def list_friends(self) -> list[str]:
         rows = self.connection.execute(
             "SELECT username FROM friends ORDER BY username_key"
@@ -209,6 +223,24 @@ class ChatStore:
             self.connection.execute(
                 "UPDATE conversations SET unread = 0 WHERE id = ?", (conversation_id,)
             )
+
+    def receive_message(self, sender: str, text: str, sent_at: str | None = None) -> str:
+        conversation_id = self.ensure_friend(sender)
+        clean_text = text.strip()
+        if not clean_text:
+            return conversation_id
+        actual_time = sent_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+        message_id = str(uuid4())
+        with self.connection:
+            self.connection.execute(
+                "INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, 0)",
+                (message_id, conversation_id, clean_text, actual_time),
+            )
+            self.connection.execute(
+                "UPDATE conversations SET updated_at = ?, unread = unread + 1 WHERE id = ?",
+                (actual_time, conversation_id),
+            )
+        return conversation_id
 
     def close(self) -> None:
         self.connection.close()
