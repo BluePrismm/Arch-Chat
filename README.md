@@ -103,6 +103,6 @@ The app checks `BluePrismm/Arch-Chat` GitHub Releases at startup and once per ho
 }
 ```
 
-Push a version tag such as `v1.0.1` to run `.github/workflows/publish-release.yml`; it builds a wheel with the tag's version and publishes it to GitHub Releases. The updater expects the matching asset `archchat-1.0.1-py3-none-any.whl`. It only downloads HTTPS GitHub release assets, requires GitHub's SHA-256 asset digest, verifies the downloaded wheel before pip installs it, and restarts the app after success. The configured repository is currently empty, so it will not find an update until the source and first release are published there.
+Push a version tag such as `v1.1.0` to run `.github/workflows/publish-release.yml`; it builds a wheel with the tag's version and publishes it to GitHub Releases. Regular updates increase the minor version by 0.1 (for example, `1.1.0` to `1.2.0`); patch tags are available for fixes. The updater expects the matching asset `archchat-1.1.0-py3-none-any.whl`. It only downloads HTTPS GitHub release assets, requires GitHub's SHA-256 asset digest, verifies the downloaded wheel before pip installs it, and restarts the app after success. The configured repository is currently empty, so it will not find an update until the source and first release are published there.
 
 Arch Chat is an unofficial third-party application and is not endorsed by or affiliated with the Arch Linux project.

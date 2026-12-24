@@ -80,6 +80,9 @@ class SettingsUiTests(unittest.TestCase):
             store = ChatStore(root / "chat.sqlite3")
             window = MainWindow(store, profile)
             try:
+                footer = window.findChild(QLabel, "inboxFooter")
+                self.assertIsNotNone(footer)
+                self.assertIn("v", footer.text())
                 self.assertIsInstance(window.message_body, WallpaperViewport)
                 self.assertEqual(window.wallpaper_viewport.background_path, profile.background_path)
                 wallpaper_pixels = window.message_body.grab().toImage()

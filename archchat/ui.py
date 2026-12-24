@@ -919,7 +919,7 @@ class MainWindow(QMainWindow):
         self.conversation_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.conversation_list, 1)
 
-        footer = QLabel("●  LOCAL ARCHIVE   ·   0 THREADS")
+        footer = QLabel(f"●  LOCAL ARCHIVE   ·   v{__version__}")
         footer.setObjectName("inboxFooter")
         layout.addWidget(self._separator())
         layout.addWidget(footer)
@@ -1030,7 +1030,7 @@ class MainWindow(QMainWindow):
         unread = sum(conversation.unread for conversation in self.conversations)
         footer = self.findChild(QLabel, "inboxFooter")
         if footer:
-            footer.setText(f"●  @{self.username}   ·   {len(self.store.list_friends())} FRIENDS")
+            footer.setText(f"●  @{self.username}   ·   {len(self.store.list_friends())} FRIENDS   ·   v{__version__}")
         self.unread_filter.setText(f"Unread  {unread}")
         self.render_messages()
 
