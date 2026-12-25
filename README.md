@@ -1,13 +1,12 @@
 # ArchChat
 
-ArchChat is a global desktop messaging application for Linux. The interface and application logic are Python with PySide6. Your username and theme are stored in `profile.json`; an uploaded avatar is copied to `profile-picture.png`; friends and chat history are stored in SQLite on this device.
+ArchChat is a cool App that you can chat in call or play games
 
 ## Requirements
 
 - Python 3.10 or newer
 - PySide6 Essentials 6.8 or newer
-- Debian--May not work yet
-- Arch linux
+- Linux
 
 ## Install on Debian or Arch Linux
 
